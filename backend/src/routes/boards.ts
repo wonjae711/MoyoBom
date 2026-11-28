@@ -12,7 +12,7 @@ import type { QaService } from '../qa/service.js';
 import { PhotoError, VIEW_EXPIRES_SECONDS, type PhotoErrorCode, type PhotoService } from '../photos/service.js';
 import type { BoardNotifier } from '../realtime/boardSync.js';
 import { MAX_GROUP_ITEMS } from '../boards/service.js';
-import { buildTimelineGraph, runTimeline, type TimelineScope } from '../timeline/graph.js';
+import { buildTimeline, type TimelineScope } from '../timeline/service.js';
 
 const titleSchema = z.object({ title: z.string().trim().min(1, '보드 이름을 입력해 주세요.').max(40, '보드 이름은 40자 이내로 입력해 주세요.') });
 const isId = (value: string) => /^\d+$/.test(value);
@@ -95,7 +95,6 @@ export function createBoardsRouter({ boards, notifier, links, clusters, qa, phot
   });
 
   // 이슈 타임라인 (F-14): ?items=1,2,3 (고른 카드) 또는 ?cluster=5 (AI 이슈 묶음), 없으면 보드 전체. 읽기만 하고 저장하지 않는다
-  const timeline = buildTimelineGraph(boards);
   router.get('/:boardId/timeline', async (req, res) => {
     const items = typeof req.query.items === 'string' ? req.query.items.split(',').filter(Boolean) : null;
     const cluster = typeof req.query.cluster === 'string' ? req.query.cluster : null;
@@ -104,7 +103,7 @@ export function createBoardsRouter({ boards, notifier, links, clusters, qa, phot
     }
     const scope: TimelineScope = items ? { kind: 'items', itemIds: items } : cluster ? { kind: 'cluster', clusterId: cluster } : { kind: 'board' };
     try {
-      res.json(await runTimeline(timeline, { boardId: req.params.boardId, userId: res.locals.userId!, scope }));
+      res.json(await buildTimeline(boards, { boardId: req.params.boardId, userId: res.locals.userId!, scope }));
     } catch (error) {
       sendError(res, error);
     }

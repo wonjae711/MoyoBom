@@ -4,7 +4,7 @@ import { BoardService } from '../boards/service.js';
 import { BoardError } from '../boards/types.js';
 import { createTestPool, testDatabaseUrl } from '../test/db.js';
 import { createArticle, createUser, resetDb } from '../test/fixtures.js';
-import { buildTimelineGraph, kstDay, runTimeline } from './graph.js';
+import { buildTimeline, kstDay } from './service.js';
 
 describe('kstDay', () => {
   it('한국 시간으로 날짜를 나눈다 (UTC 15시 이후는 다음 날)', () => {
@@ -13,17 +13,15 @@ describe('kstDay', () => {
   });
 });
 
-describe.skipIf(!testDatabaseUrl)('F-14 이슈 타임라인 그래프 (DB)', () => {
+describe.skipIf(!testDatabaseUrl)('F-14 이슈 타임라인 (DB)', () => {
   let pool: pg.Pool;
   let boards: BoardService;
-  let graph: ReturnType<typeof buildTimelineGraph>;
   let owner: string;
   let boardId: string;
 
   beforeAll(() => {
     pool = createTestPool();
     boards = new BoardService(pool, { tilt: () => 0 });
-    graph = buildTimelineGraph(boards);
   });
   beforeEach(async () => {
     await resetDb(pool);
@@ -47,8 +45,8 @@ describe.skipIf(!testDatabaseUrl)('F-14 이슈 타임라인 그래프 (DB)', () 
     );
     return card;
   }
-  const run = (scope: Parameters<typeof runTimeline>[1]['scope'] = { kind: 'board' }, userId = owner) =>
-    runTimeline(graph, { boardId, userId, scope });
+  const run = (scope: Parameters<typeof buildTimeline>[1]['scope'] = { kind: 'board' }, userId = owner) =>
+    buildTimeline(boards, { boardId, userId, scope });
 
   it('[수용 기준] 발행 시각 순서로, 한국 시간 날짜와 함께 보여 주고 발행일 미상은 따로 둔다', async () => {
     const late = await articleCard('나중 기사', '2026-11-28T03:00:00Z');
