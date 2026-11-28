@@ -19,6 +19,7 @@ function item(id: string, version: number, x = 0, zIndex = version): BoardItem {
     updatedAt: '2026-10-04T00:00:00.000Z',
     version,
     arranged: false,
+    locked: false,
   }
 }
 

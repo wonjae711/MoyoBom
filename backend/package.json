@@ -22,6 +22,8 @@
     "@aws-sdk/s3-presigned-post": "^3.1149.0",
     "@aws-sdk/s3-request-presigner": "^3.1149.0",
     "@extractus/article-extractor": "^9.0.1",
+    "@langchain/core": "^1.5.1",
+    "@langchain/langgraph": "^1.7.5",
     "cookie": "^2.0.1",
     "dotenv": "^18.0.5",
     "express": "^5.2.1",

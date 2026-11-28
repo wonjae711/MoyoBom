@@ -14,6 +14,7 @@ import {
 import type { BoardCluster, BoardConnection, BoardMember } from './types'
 import type { ViewItem } from './useBoardSync'
 import { clampScale, wrapTilt, yarn } from './detective'
+import { cardsInRect } from './selection'
 import { Thumb } from '../ui/Thumb'
 import { ErrorBoundary } from '../ui/ErrorBoundary'
 
@@ -22,7 +23,7 @@ export const ARTICLE_DRAG_TYPE = 'application/x-moyobom-article'
 /** 아직 저장하지 않은 새 메모 카드의 id */
 export const DRAFT_MEMO_ID = 'draft-memo'
 
-export type ClusterAction = 'arrange' | 'restore' | 'dismiss'
+export type ClusterAction = 'arrange' | 'restore' | 'dismiss' | 'timeline'
 export type Tool = 'select' | 'pan'
 
 /** 카드 안에서 편집 중인 메모 */
@@ -49,6 +50,19 @@ interface Props {
   locked: boolean
   selectedId: string | null
   onSelect: (id: string | null) => void
+  /** Shift·Ctrl(⌘)로 함께 고른 카드 — 2장 이상일 때만 채워진다 (F-15) */
+  group: Set<string>
+  /** Shift·Ctrl(⌘) 클릭: 고른 카드에 더하거나 뺀다 */
+  onToggleSelect: (id: string) => void
+  /** Shift + 빈 곳 드래그로 범위 선택 */
+  onSelectMany: (ids: string[]) => void
+  /** 고른 카드들을 같은 거리만큼 함께 옮김 (F-15) */
+  onGroupMoveEnd: (ids: string[], dx: number, dy: number) => void
+  onGroupDrag: (moves: { itemId: string; x: number; y: number }[]) => void
+  /** 배치 잠금·풀기 (F-15) */
+  onLock: (ids: string[], locked: boolean) => void
+  /** 화면 안내 (잠긴 카드를 옮기려 할 때 등) */
+  onNotice: (message: string) => void
   onMoveEnd: (id: string, x: number, y: number) => void
   /** 회전 핸들·[ ] 키로 기울기, 크기 핸들·- = 키로 배율을 바꿈 (탐정 보드) */
   onShapeEnd: (id: string, shape: { rotation?: number; scale?: number }) => void
@@ -94,22 +108,35 @@ function parseArticle(raw: string): FeedArticle | null {
 
 const isControl = (target: EventTarget) => target instanceof Element && Boolean(target.closest('button, a, textarea, input, select, [data-ui]'))
 
+type Origins = Map<string, { x: number; y: number }>
+
 type Gesture =
   | { kind: 'pan'; sx: number; sy: number; ox: number; oy: number; moved: boolean }
-  | { kind: 'card'; id: string; sx: number; sy: number; ox: number; oy: number; moved: boolean }
+  /** 카드 끌기: 한 장 또는 함께 고른 여러 장. blocked면 잠긴 카드가 있어 움직이지 않고 안내만 한다 */
+  | { kind: 'card'; clicked: string; origins: Origins; sx: number; sy: number; moved: boolean; blocked: string | null }
+  /** Shift + 빈 곳 드래그: 범위 선택 (뷰포트 기준 좌표) */
+  | { kind: 'marquee'; sx: number; sy: number; moved: boolean }
+
+const SINGLE_LOCKED = '잠긴 카드예요. 카드 메뉴에서 잠금을 풀면 옮기거나 돌리거나 크기를 바꿀 수 있어요.'
+const GROUP_LOCKED = '잠긴 카드가 섞여 있어 함께 옮길 수 없어요. 잠금을 풀거나 선택에서 빼 주세요.'
 
 /**
  * 협업 보드 캔버스 (F-05, 보라 테마 프로토타입). 카드는 화면 요소로 그리고 월드 좌표를 확대·이동으로 옮긴다.
  * - 빈 곳 드래그 = 화면 이동, 카드 드래그 = 이동(4px 미만이면 클릭), 카드 안 버튼·링크·입력에서 시작하면 드래그 아님
  * - Ctrl(⌘) + 휠 = 커서 위치 기준 확대·축소, 휠 = 화면 이동
  * - 피드 기사를 끌어다 놓으면 그 자리에 기사 카드 추가
- * - 선택한 카드 위에 카드 메뉴(자세히·수정·삭제), 삭제는 카드 안에서 한 번 더 확인 (B8)
+ * - 선택한 카드 위에 카드 메뉴(자세히·수정·잠금·삭제), 삭제는 카드 안에서 한 번 더 확인 (B8)
+ * - Shift·Ctrl(⌘) 클릭으로 여러 장 고르기, Shift + 빈 곳 드래그로 범위 고르기, 고른 카드 중 하나를 끌면 함께 이동 (F-15)
+ * - 잠긴 카드는 옮기기·돌리기·크기 바꾸기를 막고 안내한다 (서버도 거절)
  */
 export function BoardCanvas(props: Props) {
   const { items, view, onViewChange, onSize, tool, locked, connectMode } = props
   const viewportRef = useRef<HTMLDivElement>(null)
   const gesture = useRef<Gesture | null>(null)
-  const [dragPos, setDragPos] = useState<{ id: string; x: number; y: number } | null>(null)
+  /** 끄는 중인 카드들의 시작 위치와 움직인 거리 (보드 좌표) */
+  const [drag, setDrag] = useState<{ origins: Origins; dx: number; dy: number } | null>(null)
+  /** 범위 선택 사각형 (뷰포트 좌표) */
+  const [marquee, setMarquee] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null)
   const [panning, setPanning] = useState(false)
   const [dropping, setDropping] = useState(false)
   const [confirmId, setConfirmId] = useState<string | null>(null)
@@ -158,10 +185,21 @@ export function BoardCanvas(props: Props) {
     setPanning(true)
   }
 
+  /** 뷰포트 기준 좌표 */
+  const local = (e: { clientX: number; clientY: number }) => {
+    const rect = viewportRef.current?.getBoundingClientRect()
+    return { x: e.clientX - (rect?.left ?? 0), y: e.clientY - (rect?.top ?? 0) }
+  }
+
   const onViewportDown = (e: PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 || isControl(e.target)) return
     if (e.target instanceof Element && e.target.closest('[data-card], [data-cluster], [data-line]')) return
     viewportRef.current?.setPointerCapture(e.pointerId)
+    if (e.shiftKey && tool === 'select' && !connectMode) {
+      const p = local(e)
+      gesture.current = { kind: 'marquee', sx: p.x, sy: p.y, moved: false }
+      return
+    }
     startPan(e)
   }
 
@@ -174,11 +212,34 @@ export function BoardCanvas(props: Props) {
       if (!item.id.startsWith('tmp-') && item.id !== DRAFT_MEMO_ID) props.onPickCard(item.id)
       return
     }
-    props.onSelect(item.id)
     props.onSelectConnection(null)
-    const fixed = locked || item.id.startsWith('tmp-') || item.id === DRAFT_MEMO_ID || props.memoEdit?.id === item.id
+    const saved = /^\d+$/.test(item.id)
+    // Shift·Ctrl(⌘) 클릭: 고른 카드에 더하거나 뺀다 (끌지 않음)
+    if (e.shiftKey || e.ctrlKey || e.metaKey) {
+      if (saved) props.onToggleSelect(item.id)
+      return
+    }
+    const inGroup = props.group.has(item.id)
+    if (!inGroup) props.onSelect(item.id)
+    const fixed = locked || !saved || props.memoEdit?.id === item.id
     if (fixed) return
-    gesture.current = { kind: 'card', id: item.id, sx: e.clientX, sy: e.clientY, ox: item.x, oy: item.y, moved: false }
+    const ids = inGroup ? [...props.group] : [item.id]
+    const byIdNow = new Map(items.map((i) => [i.id, i]))
+    const origins: Origins = new Map()
+    for (const id of ids) {
+      const it = byIdNow.get(id)
+      if (it) origins.set(id, { x: it.x, y: it.y })
+    }
+    const anyLocked = [...origins.keys()].some((id) => byIdNow.get(id)?.locked)
+    gesture.current = {
+      kind: 'card',
+      clicked: item.id,
+      origins,
+      sx: e.clientX,
+      sy: e.clientY,
+      moved: false,
+      blocked: anyLocked ? (origins.size > 1 ? GROUP_LOCKED : SINGLE_LOCKED) : null,
+    }
   }
 
   const onPointerMove = (e: PointerEvent<HTMLDivElement>) => {
@@ -186,14 +247,28 @@ export function BoardCanvas(props: Props) {
     if (!g) return
     const dx = e.clientX - g.sx
     const dy = e.clientY - g.sy
+    if (g.kind === 'marquee') {
+      const p = local(e)
+      if (!g.moved && Math.abs(p.x - g.sx) + Math.abs(p.y - g.sy) < 4) return
+      g.moved = true
+      setMarquee({ x0: g.sx, y0: g.sy, x1: p.x, y1: p.y })
+      return
+    }
     if (!g.moved && Math.abs(dx) + Math.abs(dy) < 4) return
+    const first = !g.moved
     g.moved = true
     if (g.kind === 'pan') return onViewChange({ ...view, x: g.ox + dx, y: g.oy + dy })
-    const x = Math.round(g.ox + dx / view.scale)
-    const y = Math.round(g.oy + dy / view.scale)
-    setDragPos({ id: g.id, x, y })
+    if (g.blocked) {
+      if (first) props.onNotice(g.blocked)
+      return
+    }
+    const bx = Math.round(dx / view.scale)
+    const by = Math.round(dy / view.scale)
+    setDrag({ origins: g.origins, dx: bx, dy: by })
     setConfirmId(null)
-    props.onDragMove(g.id, x, y)
+    const moves = [...g.origins].map(([itemId, o]) => ({ itemId, x: o.x + bx, y: o.y + by }))
+    if (moves.length === 1) props.onDragMove(moves[0]!.itemId, moves[0]!.x, moves[0]!.y)
+    else props.onGroupDrag(moves)
   }
 
   const onPointerUp = () => {
@@ -208,23 +283,45 @@ export function BoardCanvas(props: Props) {
       }
       return
     }
-    if (g.moved && dragPos?.id === g.id) props.onMoveEnd(g.id, dragPos.x, dragPos.y)
-    setDragPos(null)
+    if (g.kind === 'marquee') {
+      setMarquee(null)
+      const end = marquee
+      if (!g.moved || !end) return
+      const a = toBoard(view, end.x0, end.y0)
+      const b = toBoard(view, end.x1, end.y1)
+      props.onSelectMany(cardsInRect(items, props.heights, { x0: a.x, y0: a.y, x1: b.x, y1: b.y }))
+      return
+    }
+    if (g.moved && !g.blocked && drag && (drag.dx !== 0 || drag.dy !== 0)) {
+      const ids = [...g.origins.keys()]
+      if (ids.length === 1) {
+        const o = g.origins.get(ids[0]!)!
+        props.onMoveEnd(ids[0]!, o.x + drag.dx, o.y + drag.dy)
+      } else props.onGroupMoveEnd(ids, drag.dx, drag.dy)
+    }
+    // 함께 고른 카드 중 하나를 끌지 않고 누르면 그 카드만 고른다
+    if (!g.moved && g.origins.size > 1) props.onSelect(g.clicked)
+    setDrag(null)
   }
 
   const onCardKey = (e: KeyboardEvent<HTMLDivElement>, item: ViewItem) => {
     if (e.target !== e.currentTarget || locked) return
     const step = e.shiftKey ? 80 : 20
     const moves: Record<string, [number, number]> = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }
+    const shapeKey = moves[e.key] || ['[', ']', '-', '=', '+'].includes(e.key)
+    const inGroup = props.group.has(item.id)
+    if (shapeKey && !item.id.startsWith('tmp-')) {
+      e.preventDefault()
+      const groupLocked = inGroup && items.some((i) => props.group.has(i.id) && i.locked)
+      if (item.locked || (moves[e.key] && groupLocked)) return props.onNotice(inGroup && moves[e.key] ? GROUP_LOCKED : SINGLE_LOCKED)
+    }
     if (moves[e.key] && !item.id.startsWith('tmp-')) {
-      e.preventDefault()
       const [dx, dy] = moves[e.key]!
-      props.onMoveEnd(item.id, item.x + dx, item.y + dy)
+      if (inGroup) props.onGroupMoveEnd([...props.group], dx, dy)
+      else props.onMoveEnd(item.id, item.x + dx, item.y + dy)
     } else if ((e.key === '[' || e.key === ']') && !item.id.startsWith('tmp-')) {
-      e.preventDefault()
       props.onShapeEnd(item.id, { rotation: wrapTilt(item.rotation + (e.key === '[' ? -5 : 5)) })
     } else if ((e.key === '-' || e.key === '=' || e.key === '+') && !item.id.startsWith('tmp-')) {
-      e.preventDefault()
       props.onShapeEnd(item.id, { scale: clampScale(item.scale + (e.key === '-' ? -0.1 : 0.1)) })
     } else if (e.key === 'Enter') {
       e.preventDefault()
@@ -254,7 +351,10 @@ export function BoardCanvas(props: Props) {
 
   /** 마우스를 올린 연결선 (클릭 판정은 카드 아래, 보이는 선은 카드 위라서 따로 기억) */
   const [hoverLine, setHoverLine] = useState<string | null>(null)
-  const positioned = items.map((item) => (dragPos?.id === item.id ? { ...item, x: dragPos.x, y: dragPos.y } : item))
+  const positioned = items.map((item) => {
+    const o = drag?.origins.get(item.id)
+    return o && drag ? { ...item, x: o.x + drag.dx, y: o.y + drag.dy } : item
+  })
   const byId = new Map(positioned.map((i) => [i.id, i]))
   const grid = Math.max(8, 24 * view.scale)
   const cursor = panning ? 'grabbing' : tool === 'pan' ? 'grab' : 'default'
@@ -299,7 +399,7 @@ export function BoardCanvas(props: Props) {
             <Card
               item={item}
               props={props}
-              dragging={dragPos?.id === item.id}
+              dragging={Boolean(drag?.origins.has(item.id))}
               confirming={confirmId === item.id}
               onAskDelete={() => setConfirmId(item.id)}
               onCancelDelete={() => setConfirmId(null)}
@@ -331,6 +431,18 @@ export function BoardCanvas(props: Props) {
           />
         )}
       </div>
+      {marquee && (
+        <div
+          className="canvas__marquee"
+          aria-hidden="true"
+          style={{
+            left: Math.min(marquee.x0, marquee.x1),
+            top: Math.min(marquee.y0, marquee.y1),
+            width: Math.abs(marquee.x1 - marquee.x0),
+            height: Math.abs(marquee.y1 - marquee.y0),
+          }}
+        />
+      )}
       {dropping && (
         <div className="canvas__drop" aria-hidden="true">
           <span>여기에 놓으면 보드에 추가돼요</span>
@@ -401,7 +513,10 @@ function Card({
   const selected = props.connectMode ? props.connectFrom === item.id : props.selectedId === item.id
   const dimmed = props.highlight !== null && !props.highlight.has(item.id)
   const lit = props.highlight?.has(item.id) ?? false
+  const grouped = props.group.has(item.id)
   const showMenu = selected && !props.connectMode && !props.locked && !editing && !temp && !draft && !confirming && !dragging
+  /** 잠긴 카드는 돌리기·크기 핸들을 보이지 않는다 (F-15) */
+  const showHandles = showMenu && !item.locked
   const member = item.movingBy ? props.members.get(item.movingBy)?.nickname : null
   const width = cardWidth(item)
   const kindLabel = item.type === 'article' ? '기사' : item.type === 'memo' ? '메모' : '사진'
@@ -483,6 +598,8 @@ function Card({
     'card',
     `card--${item.type}`,
     selected && 'card--selected',
+    grouped && 'card--grouped',
+    item.locked && 'card--locked',
     dragging && 'card--dragging',
     dimmed && 'card--dim',
     lit && 'card--lit',
@@ -515,8 +632,14 @@ function Card({
       onKeyDown={onKey}
     >
       <span className="pin" aria-hidden="true" />
+      {item.locked && (
+        <span className="card__lock" title="배치 잠금 — 옮기기·돌리기·크기 바꾸기를 막아 둔 카드예요">
+          <Icon name="lock" size={13} />
+          <span className="visually-hidden">잠긴 카드</span>
+        </span>
+      )}
       {member && <span className="card__tag">{member}님이 옮기는 중</span>}
-      {showMenu && (
+      {showHandles && (
         <div
           data-ui
           className={`card__rotate${rotating !== null ? ' card__rotate--on' : ''}`}
@@ -528,7 +651,7 @@ function Card({
           {rotating !== null && <span className="card__rotate-deg">{rotating}°</span>}
         </div>
       )}
-      {showMenu && (
+      {showHandles && (
         <div
           data-ui
           className={`card__resize${resizing !== null ? ' card__resize--on' : ''}`}
@@ -553,6 +676,15 @@ function Card({
               수정
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => props.onLock([item.id], !item.locked)}
+            aria-pressed={item.locked}
+            title={item.locked ? '잠금을 풀면 다시 옮기거나 돌리거나 크기를 바꿀 수 있어요' : '위치·기울기·크기를 고정해요 (내용 수정·삭제는 돼요)'}
+          >
+            <Icon name={item.locked ? 'unlock' : 'lock'} size={16} />
+            {item.locked ? '잠금 풀기' : '잠금'}
+          </button>
           <div className="card__menu-sep" aria-hidden="true" />
           <button type="button" className="card__menu-danger" onClick={onAskDelete} aria-label={`${kindLabel} 카드 삭제`} title="카드 삭제">
             <Icon name="trash" />
@@ -745,6 +877,9 @@ function ClusterCard({ cluster, items, props }: { cluster: BoardCluster; items: 
         </button>
         <button type="button" className="btn btn--ghost btn--xs" disabled={props.locked} onClick={() => props.onClusterAction(cluster.id, 'dismiss')}>
           제안 무시
+        </button>
+        <button type="button" className="btn btn--ghost btn--xs" onClick={() => props.onClusterAction(cluster.id, 'timeline')}>
+          타임라인
         </button>
       </div>
     </div>

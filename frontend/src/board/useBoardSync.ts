@@ -172,6 +172,14 @@ export function useBoardSync(boardId: string, options: { onError?: (message: str
       if (!mine(d)) return
       setRemoteDrag((prev) => new Map(prev).set(d.itemId, { x: d.x, y: d.y, at: Date.now(), by: d.by }))
     })
+    socket.on('cards:moving', (d: { boardId: string; moves: { itemId: string; x: number; y: number }[]; by?: string }) => {
+      if (!mine(d)) return
+      setRemoteDrag((prev) => {
+        const next = new Map(prev)
+        for (const m of d.moves) next.set(m.itemId, { x: m.x, y: m.y, at: Date.now(), by: d.by })
+        return next
+      })
+    })
     socket.on('connection:added', (d: { boardId: string; connection: BoardConnection }) => {
       if (mine(d)) receive({ kind: 'link-add', connection: d.connection })
     })
@@ -311,6 +319,7 @@ export function useBoardSync(boardId: string, options: { onError?: (message: str
         updatedAt: new Date().toISOString(),
         version: 0,
         arranged: false,
+        locked: false,
       }
       setOverlays((prev) => ({ ...prev, adds: new Map(prev.adds).set(clientId, temp) }))
       const payload =
@@ -352,6 +361,56 @@ export function useBoardSync(boardId: string, options: { onError?: (message: str
       return res.ok
     },
     [send, settle, forget, fail, topZ],
+  )
+
+  /**
+   * 여러 카드를 같은 거리만큼 함께 옮긴다 (F-15). 화면에 먼저 반영하고, 서버가 거절하면(잠긴 카드·삭제된 카드) 전부 되돌린다
+   * — 일부만 옮겨진 채로 남지 않는다
+   */
+  const moveCards = useCallback(
+    async (itemIds: string[], dx: number, dy: number) => {
+      const req = ++reqCounter.current
+      const byId = new Map(items.map((item) => [item.id, item]))
+      const ordered = itemIds.map((id) => byId.get(id)).filter((item): item is ViewItem => Boolean(item)).sort((a, b) => a.zIndex - b.zIndex)
+      const base = topZ()
+      setOverlays((prev) => {
+        const moves = new Map(prev.moves)
+        ordered.forEach((item, i) => moves.set(item.id, { x: item.x + dx, y: item.y + dy, zIndex: base + i, req }))
+        return { ...prev, moves }
+      })
+      const res = await send<{ items: BoardItem[] }>('cards:move', { itemIds: ordered.map((i) => i.id), dx, dy })
+      if (res.ok) res.items.forEach(settle)
+      else fail(res.message ?? '카드를 함께 옮기지 못했습니다')
+      setOverlays((prev) => {
+        const moves = new Map(prev.moves)
+        for (const item of ordered) if (moves.get(item.id)?.req === req) moves.delete(item.id)
+        return { ...prev, moves }
+      })
+      return res.ok
+    },
+    [items, send, settle, fail, topZ],
+  )
+
+  /** 배치 잠금·풀기 (F-15). 서버 ack로 확정한다 */
+  const lockCards = useCallback(
+    async (itemIds: string[], locked: boolean) => {
+      const res = await send<{ items: BoardItem[] }>('card:lock', { itemIds, locked })
+      if (res.ok) res.items.forEach(settle)
+      else fail(res.message ?? (locked ? '카드를 잠그지 못했습니다' : '잠금을 풀지 못했습니다'))
+      return res.ok
+    },
+    [send, settle, fail],
+  )
+
+  /** 여러 카드를 끄는 중의 위치 중계 (저장하지 않음, 간격 제한) */
+  const dragCards = useCallback(
+    (moves: { itemId: string; x: number; y: number }[]) => {
+      const now = Date.now()
+      if (now - lastMovingSent.current < MOVING_INTERVAL_MS) return
+      lastMovingSent.current = now
+      socketRef.current?.volatile.emit('cards:moving', { boardId, moves })
+    },
+    [boardId],
   )
 
   /** 드래그 중 위치 중계 (저장하지 않음, 간격 제한) */
@@ -506,7 +565,10 @@ export function useBoardSync(boardId: string, options: { onError?: (message: str
     saving,
     addCard,
     moveCard,
+    moveCards,
+    lockCards,
     dragCard,
+    dragCards,
     updateMemo,
     deleteCard,
     addLink,

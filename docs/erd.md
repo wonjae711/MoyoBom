@@ -1,6 +1,6 @@
 # 모여봄 — ERD / 테이블 설계
 
-> Notion "ERD 테이블 구조" 페이지와 동기화됨 (최종 반영: 2026-10-10, ver.1.14 — ver.1.15는 아직 Notion 미반영)
+> Notion "ERD 테이블 구조" 페이지와 동기화됨 (최종 반영: 2026-10-10, ver.1.14 — ver.1.15·1.16은 아직 Notion 미반영)
 >
 > ver.1.1 변경: 소셜 로그인(카카오·네이버) 컬럼 추가, ARTICLES.category 추가, 임베딩 차원 확정(1536), BOARD_CONNECTIONS 중복 방지 제약 추가
 >
@@ -27,6 +27,8 @@
 > ver.1.12 변경 (2026-10-06, F-07): 이메일 가입·로그인 제거 — USERS.password_hash 삭제, UNIQUE(lower(email)) WHERE local 삭제, CHECK는 "소셜이면 provider_id 필수"로 단순화. provider='local'은 예전 이메일 계정 행(로그인 불가)으로만 남는다
 
 > ver.1.13 변경 (2026-10-06, 기사 사진): ARTICLES.image_url(대표 사진 주소 — 언론사가 밝힌 og:image, https만, 사진 파일은 저장하지 않음)·image_checked_at(주소 찾기를 시도한 시각, 못 찾아도 기록해 다시 가져오지 않음) 추가, INDEX(created_at DESC) WHERE image_checked_at IS NULL AND api_collected
+> ver.1.16 변경 (2026-11-28, F-15 카드 배치 잠금): BOARD_ITEMS.locked(boolean, NOT NULL, 기본 false) 추가. 함께 옮기기는 새 컬럼 없이 같은 보드 순번으로 여러 카드를 갱신. F-14 타임라인은 저장하지 않아 테이블 없음
+
 > ver.1.15 변경 (2026-11-28, F-07 실제 활동 기준 3시간): REFRESH_TOKENS.session_id(uuid, NOT NULL — 기존 토큰은 각자 새 세션) 추가·INDEX(session_id). 회전은 행을 지우고 새로 넣지 않고 같은 행의 token_hash·expires_at을 바꾼다
 
 > ver.1.14 변경 (2026-10-10, F-05 사진 카드·탐정 보드): BOARD_ITEMS.scale(카드 배율 0.6~2.5, 기본 1) 추가·CHECK, 새 카드는 rotation을 -4°~+4°로 저장(기존 기울기 0 카드도 한 번 기울임), photo 카드의 content는 사진 설명(선택), image_key는 `boards/{board_id}/{uuid}.확장자`
@@ -117,6 +119,7 @@ float prev_position_x "nullable, AI 자동 정렬 전 좌표(원래대로 복원
 float prev_position_y "nullable"
 float rotation
 float scale "카드 배율 0.6~2.5 (기본 1, 2026-10-10 카드 크기 조절)"
+boolean locked "배치 잠금 (F-15, 기본 false) — 위치·회전·크기 변경 거절"
 int z_index
 bigint arranged_version "nullable, 자동 정렬 시점의 version (ver.1.8)"
 bigint version "마지막으로 바뀐 때의 BOARDS.seq (ver.1.6)"

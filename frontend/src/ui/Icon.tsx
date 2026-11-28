@@ -49,6 +49,9 @@ const PATHS = {
   connect: [<circle key="a" cx={6} cy={6} r={2.5} />, <circle key="b" cx={18} cy={18} r={2.5} />, 'M8 8l8 8'],
   ask: [<circle key="c" cx={12} cy={12} r={9} />, 'M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6v.6', 'M12 17h.01'],
   bell: ['M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z', 'M10 20a2 2 0 0 0 4 0'],
+  lock: [<rect key="r" x={5} y={11} width={14} height={10} rx={2} />, 'M8 11V8a4 4 0 0 1 8 0v3'],
+  unlock: [<rect key="r" x={5} y={11} width={14} height={10} rx={2} />, 'M8 11V8a4 4 0 0 1 7.5-2'],
+  timeline: ['M4 12h16', <circle key="a" cx={7} cy={12} r={2} />, <circle key="b" cx={17} cy={12} r={2} />, 'M7 6v4', 'M17 14v4', 'M12 8v8'],
 } satisfies Record<string, (string | ReactNode)[]>
 
 export type IconName = keyof typeof PATHS

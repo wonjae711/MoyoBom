@@ -64,6 +64,7 @@ function item(id: string, version: number, x = 0): BoardItem {
     updatedAt: '2026-10-04T00:00:00.000Z',
     version,
     arranged: false,
+    locked: false,
   }
 }
 
@@ -280,6 +281,63 @@ describe('[F-05] 보드 실시간 동기화 훅', () => {
       fake.socket.fire('connection:deleted', { boardId: '7', connectionId: 'c1', version: 13 })
     })
     expect(result.current.connections.map((c) => c.id)).toEqual(['c2'])
+  })
+
+  it('[F-15] 함께 옮기면 고른 카드가 같은 거리만큼 먼저 움직이고, 서버가 거절하면(잠긴 카드) 전부 되돌린다', async () => {
+    const { result, onError } = await joined([item('1', 8, 0), item('2', 9, 100)])
+    let moved: Promise<boolean> = Promise.resolve(true)
+    act(() => {
+      moved = result.current.moveCards(['1', '2'], 30, 10)
+    })
+    expect(result.current.items.map((i) => [i.id, i.x, i.y, i.pending])).toEqual([
+      ['1', 30, 10, true],
+      ['2', 130, 10, true],
+    ])
+    await act(async () => {
+      const payload = fake.reply('cards:move', { ok: false, error: 'locked', message: '잠긴 카드가 섞여 있어 함께 옮길 수 없어요' })
+      expect(payload).toMatchObject({ itemIds: ['1', '2'], dx: 30, dy: 10 })
+      await moved
+    })
+    expect(result.current.items.map((i) => [i.id, i.x, i.y])).toEqual([
+      ['1', 0, 0],
+      ['2', 100, 0],
+    ])
+    expect(onError).toHaveBeenCalledWith('잠긴 카드가 섞여 있어 함께 옮길 수 없어요')
+  })
+
+  it('[F-15] 함께 옮기기가 성공하면 서버 카드로 바뀐다', async () => {
+    const { result } = await joined([item('1', 8, 0), item('2', 9, 100)])
+    let moved: Promise<boolean> = Promise.resolve(true)
+    act(() => {
+      moved = result.current.moveCards(['2', '1'], 5, 0)
+    })
+    await act(async () => {
+      fake.reply('cards:move', { ok: true, items: [item('1', 12, 5), item('2', 12, 105)] })
+      await moved
+    })
+    expect(result.current.items.map((i) => [i.id, i.x, i.pending])).toEqual([
+      ['1', 5, false],
+      ['2', 105, false],
+    ])
+  })
+
+  it('[F-15] 잠그면 ack로 확정되고, 다른 사람이 잠근 카드·함께 끄는 위치도 반영된다', async () => {
+    const { result } = await joined([item('1', 8, 0), item('2', 9, 100)])
+    let locked: Promise<boolean> = Promise.resolve(true)
+    act(() => {
+      locked = result.current.lockCards(['1'], true)
+    })
+    await act(async () => {
+      fake.reply('card:lock', { ok: true, items: [{ ...item('1', 12, 0), locked: true }] })
+      await locked
+    })
+    expect(result.current.items.find((i) => i.id === '1')?.locked).toBe(true)
+
+    act(() => fake.socket.fire('card:updated', { boardId: '7', item: { ...item('2', 13, 100), locked: true } }))
+    expect(result.current.items.find((i) => i.id === '2')?.locked).toBe(true)
+
+    act(() => fake.socket.fire('cards:moving', { boardId: '7', moves: [{ itemId: '1', x: 7, y: 8 }], by: '2' }))
+    expect(result.current.items.find((i) => i.id === '1')).toMatchObject({ x: 7, y: 8, movingBy: '2' })
   })
 
   it('연결이 끊긴 상태에서의 변경은 저장하지 못했다고 바로 알린다', async () => {

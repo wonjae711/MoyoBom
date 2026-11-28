@@ -66,6 +66,21 @@ describe.skipIf(!testDatabaseUrl)('보드 API (DB)', () => {
     expect(res.status).toBe(400);
   });
 
+  it('[F-14] 타임라인: 보드 전체·고른 카드로 볼 수 있고, 범위가 잘못되면 400, 멤버가 아니면 404', async () => {
+    const boardId = await createBoard();
+    const all = await request(app).get(`/api/boards/${boardId}/timeline`).set('Cookie', owner.cookie);
+    expect(all.status).toBe(200);
+    expect(all.body).toMatchObject({ scope: 'board', entries: [], undated: [], skipped: { notArticle: 0, missing: 0 } });
+
+    const picked = await request(app).get(`/api/boards/${boardId}/timeline?items=1,2`).set('Cookie', owner.cookie);
+    expect(picked.body).toMatchObject({ scope: 'items', skipped: { missing: 2 } });
+
+    for (const query of ['items=abc', 'items=', 'cluster=x', 'items=1&cluster=2', `items=${'1,'.repeat(101)}1`]) {
+      expect((await request(app).get(`/api/boards/${boardId}/timeline?${query}`).set('Cookie', owner.cookie)).status, query).toBe(400);
+    }
+    expect((await request(app).get(`/api/boards/${boardId}/timeline`).set('Cookie', friend.cookie)).status).toBe(404);
+  });
+
   it('멤버가 아니거나 잘못된 id면 404, owner 전용 작업은 403', async () => {
     const boardId = await createBoard();
     expect((await request(app).get(`/api/boards/${boardId}`).set('Cookie', friend.cookie)).status).toBe(404);

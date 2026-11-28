@@ -18,6 +18,9 @@ import { FeedPanel } from './FeedPanel'
 import { arrangeOutcome, type ArrangeResult } from './arrangeOutcome'
 import { PHOTO_ACCEPT, PhotoUploadError, checkPhoto, uploadPhoto } from './photoUpload'
 import { ROLE_LABEL } from './roles'
+import { lockState, selectMany, toggleInSelection } from './selection'
+import { TimelinePanel } from './TimelinePanel'
+import type { TimelineScope } from './api'
 import type { BoardItem } from './types'
 import { useBoardSync, type ViewItem } from './useBoardSync'
 import './BoardPage.css'
@@ -27,6 +30,8 @@ type Right =
   | { kind: 'feed'; article: FeedArticle }
   | { kind: 'ai' }
   | { kind: 'ask' }
+  /** 이슈 타임라인 (F-14) — label: 무엇의 타임라인인지 */
+  | { kind: 'timeline'; scope: TimelineScope; label: string }
 type Dialog = 'rename' | 'delete' | 'leave' | 'members' | 'link' | null
 
 /** 이보다 좁으면 보드를 편집하지 않는다 */
@@ -94,6 +99,10 @@ export function BoardPage() {
   const [heights, setHeights] = useState<Map<string, number>>(new Map())
   const [tool, setTool] = useState<Tool>('select')
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  /** Shift·Ctrl(⌘)로 함께 고른 카드 (2장 이상, F-15) */
+  const [groupRaw, setGroup] = useState<Set<string>>(new Set())
+  /** 타임라인 패널에 나온 카드 (보드에서 강조) */
+  const [timelineCards, setTimelineCards] = useState<Set<string> | null>(null)
   const [selectedConnectionId, setSelectedConnectionId] = useState<string | null>(null)
   const [connectMode, setConnectMode] = useState(false)
   const [connectFrom, setConnectFrom] = useState<string | null>(null)
@@ -128,6 +137,17 @@ export function BoardPage() {
     [board.items],
   )
   const owner = board.role === 'owner'
+  /** 다른 사람이 지운 카드는 선택에서 빠진다 — 2장 미만이 되면 함께 고르기를 끝낸다 */
+  const group = useMemo(() => {
+    const live = new Set(board.items.filter((i) => groupRaw.has(i.id)).map((i) => i.id))
+    return live.size >= 2 ? live : new Set<string>()
+  }, [board.items, groupRaw])
+  const groupIds = useMemo(() => [...group], [group])
+  const groupLock = useMemo(() => lockState(board.items, groupIds), [board.items, groupIds])
+  const selectOne = useCallback((id: string | null) => {
+    setSelectedId(id)
+    setGroup(new Set())
+  }, [])
 
   useEffect(() => {
     clusterQuota(boardId)
@@ -287,6 +307,28 @@ export function BoardPage() {
     settle(await board.updateMemo(memoEdit.id, text))
   }
 
+  // ---------- 여러 장 선택·함께 옮기기·잠금 (F-15) ----------
+  const toggleSelect = (id: string) => {
+    if (memoEdit) cancelMemo()
+    const next = toggleInSelection({ selectedId, group }, id)
+    setSelectedId(next.selectedId)
+    setGroup(next.group)
+  }
+  const pickMany = (ids: string[]) => {
+    const next = selectMany({ selectedId, group }, ids, false)
+    setSelectedId(next.selectedId)
+    setGroup(next.group)
+  }
+  const lockCards = async (ids: string[], lock: boolean) => {
+    const ok = await board.lockCards(ids, lock)
+    if (ok) showToast(lock ? `카드 ${ids.length}장을 잠갔어요. 위치·기울기·크기가 고정돼요.` : `카드 ${ids.length}장의 잠금을 풀었어요.`, { tone: 'ok' })
+  }
+  const openTimeline = (scope: TimelineScope, label: string) => {
+    const same = right?.kind === 'timeline' && JSON.stringify(right.scope) === JSON.stringify(scope)
+    if (same) return setRight(null)
+    openRight({ kind: 'timeline', scope, label })
+  }
+
   const deleteCard = async (id: string) => {
     if (memoEdit?.id === id) setMemoEdit(null)
     const ok = await board.deleteCard(id)
@@ -359,14 +401,28 @@ export function BoardPage() {
   }
   const onClusterAction = async (clusterId: string, action: ClusterAction) => {
     if (action === 'dismiss') return void board.dismiss(clusterId)
+    if (action === 'timeline') {
+      const cluster = board.clusters.find((c) => c.id === clusterId)
+      return openTimeline({ kind: 'cluster', clusterId }, cluster ? `"${cluster.title}" 이슈` : '이슈 묶음')
+    }
     const outcome = arrangeOutcome([await board.arrange(clusterId, action)], action)
     if (outcome && outcome.tone !== 'ok') showToast(outcome.text, { tone: outcome.tone })
     if (outcome?.tone === 'err') setSyncFailed(true)
   }
   const highlight = useMemo(() => {
+    if (right?.kind === 'timeline') return timelineCards
     const cluster = highlightId ? board.clusters.find((c) => c.id === highlightId) : null
     return right?.kind === 'ai' && cluster ? new Set(cluster.itemIds) : null
-  }, [highlightId, board.clusters, right])
+  }, [highlightId, board.clusters, right, timelineCards])
+  /** 타임라인을 다시 계산할 때: 기사·메모 카드나 연결선이 바뀌었을 때 (위치만 바뀐 건 상관없음) */
+  const timelineKey = useMemo(
+    () =>
+      [
+        board.items.filter((i) => !i.id.startsWith('tmp-') && i.type !== 'photo').map((i) => `${i.id}:${i.type === 'memo' ? i.content : i.articleId}`).join(','),
+        board.connections.map((c) => c.id).join(','),
+      ].join('|'),
+    [board.items, board.connections],
+  )
 
   /** 질의응답 출처 → 그 카드를 선택하고 지금 배율 그대로 화면 가운데로 (F-12) */
   const showCard = (itemId: string) => {
@@ -375,7 +431,7 @@ export function BoardPage() {
     setConnectMode(false)
     setConnectFrom(null)
     setSelectedConnectionId(null)
-    setSelectedId(item.id)
+    selectOne(item.id)
     setView((v) => centerOn(v, item.x, item.y, size.width, size.height))
     return true
   }
@@ -392,6 +448,7 @@ export function BoardPage() {
       }
       if (e.key === 'Escape') {
         setSelectedId(null)
+        setGroup(new Set())
         setSelectedConnectionId(null)
         setConnectMode(false)
         setConnectFrom(null)
@@ -433,6 +490,7 @@ export function BoardPage() {
       updatedAt: '',
       version: 0,
       arranged: false,
+      locked: false,
       pending: false,
     }
     return [...board.items, draft]
@@ -455,7 +513,8 @@ export function BoardPage() {
 
   const diversity = useMemo(() => sourceDiversity(board.items), [board.items])
   const detailItem = right?.kind === 'detail' ? board.items.find((i) => i.id === right.itemId) : undefined
-  const rightTitle = right?.kind === 'ai' ? 'AI 정리' : right?.kind === 'ask' ? '보드에 질문하기' : '기사 미리보기'
+  const rightTitle =
+    right?.kind === 'ai' ? 'AI 정리' : right?.kind === 'ask' ? '보드에 질문하기' : right?.kind === 'timeline' ? '이슈 타임라인' : '기사 미리보기'
 
   return (
     <div className="board">
@@ -608,9 +667,16 @@ export function BoardPage() {
               locked={locked}
               selectedId={selectedId}
               onSelect={(id) => {
-                setSelectedId(id)
+                selectOne(id)
                 if (memoEdit && id !== memoEdit.id) cancelMemo()
               }}
+              group={group}
+              onToggleSelect={toggleSelect}
+              onSelectMany={pickMany}
+              onGroupMoveEnd={(ids, dx, dy) => void board.moveCards(ids, dx, dy)}
+              onGroupDrag={board.dragCards}
+              onLock={(ids, lock) => void lockCards(ids, lock)}
+              onNotice={(message) => showToast(message, { tone: 'info' })}
               onMoveEnd={(id, x, y) => void board.moveCard(id, x, y)}
               onShapeEnd={(id, shape) => {
                 const item = board.items.find((i) => i.id === id)
@@ -634,7 +700,7 @@ export function BoardPage() {
               selectedConnectionId={selectedConnectionId}
               onSelectConnection={(id) => {
                 setSelectedConnectionId(id)
-                if (id) setSelectedId(null)
+                if (id) selectOne(null)
               }}
               onDeleteConnection={(id) => {
                 setSelectedConnectionId(null)
@@ -738,6 +804,16 @@ export function BoardPage() {
                 </button>
                 <button
                   type="button"
+                  className={`toolbar__btn${right?.kind === 'timeline' && right.scope.kind === 'board' ? ' toolbar__btn--on' : ''}`}
+                  onClick={() => openTimeline({ kind: 'board' }, '보드 전체')}
+                  aria-pressed={right?.kind === 'timeline' && right.scope.kind === 'board'}
+                  title="기사 카드를 발행 시각 순서로 보기"
+                >
+                  <Icon name="timeline" />
+                  타임라인
+                </button>
+                <button
+                  type="button"
                   className={`toolbar__btn toolbar__btn--ai${right?.kind === 'ask' ? ' toolbar__btn--on' : ''}`}
                   onClick={() => (right?.kind === 'ask' ? setRight(null) : openRight({ kind: 'ask' }))}
                   aria-pressed={right?.kind === 'ask'}
@@ -747,6 +823,35 @@ export function BoardPage() {
                 </button>
               </div>
             </div>
+
+            {group.size >= 2 && !connectMode && board.status !== 'reconnecting' && (
+              <div className="board__group" role="toolbar" aria-label="고른 카드" data-ui>
+                <b>카드 {group.size}장 선택</b>
+                {groupLock !== 'all' && (
+                  <button type="button" className="btn btn--ghost btn--xs" onClick={() => void lockCards(groupIds, true)} disabled={locked}>
+                    <Icon name="lock" size={14} />
+                    잠그기
+                  </button>
+                )}
+                {groupLock !== 'none' && (
+                  <button type="button" className="btn btn--ghost btn--xs" onClick={() => void lockCards(groupIds, false)} disabled={locked}>
+                    <Icon name="unlock" size={14} />
+                    잠금 풀기
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn--ghost btn--xs"
+                  onClick={() => openTimeline({ kind: 'items', itemIds: groupIds }, `고른 카드 ${group.size}장`)}
+                >
+                  <Icon name="timeline" size={14} />
+                  타임라인
+                </button>
+                <button type="button" className="text-btn" onClick={() => selectOne(null)}>
+                  선택 해제
+                </button>
+              </div>
+            )}
 
             {connectMode && (
               <div className="board__mode" role="status" data-ui>
@@ -768,7 +873,7 @@ export function BoardPage() {
             )}
 
             <div className="board__hint" data-ui>
-              빈 곳을 끌어 화면 이동 · Ctrl + 스크롤로 확대
+              빈 곳을 끌어 화면 이동 · Ctrl + 스크롤로 확대 · Shift + 클릭·끌기로 여러 장 선택
             </div>
             <div className="zoom" role="group" aria-label="확대·축소" data-ui>
               <button type="button" className="icon-btn" onClick={fit} aria-label="화면에 맞추기" title="화면에 맞추기">
@@ -822,6 +927,17 @@ export function BoardPage() {
                 />
               )}
               {right.kind === 'ask' && <AskPanel boardId={boardId} onShowCard={showCard} hasArticles={articles.length > 0} />}
+              {right.kind === 'timeline' && (
+                <TimelinePanel
+                  key={JSON.stringify(right.scope)}
+                  boardId={boardId}
+                  scope={right.scope}
+                  label={right.label}
+                  refreshKey={timelineKey}
+                  onShowCard={showCard}
+                  onCards={setTimelineCards}
+                />
+              )}
             </SidePanel>
           )}
         </div>

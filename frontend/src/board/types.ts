@@ -55,6 +55,8 @@ export interface BoardItem {
   version: number
   /** AI 자동 정렬로 옮겨져 "원래대로" 되돌릴 수 있는 상태 (F-08) */
   arranged: boolean
+  /** 배치 잠금 (F-15) — 위치·회전·크기를 바꿀 수 없음. 내용 수정·삭제는 가능 */
+  locked: boolean
 }
 
 /** 카드 간 수동 연결선 (F-10). 두 카드 id는 항상 작은 쪽이 fromId */

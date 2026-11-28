@@ -170,3 +170,36 @@ export function confirmLink(boardId: string, url: string, x: number, y: number):
     body: JSON.stringify({ url, x, y }),
   }).then((r) => r.item)
 }
+
+// ---------- 이슈 타임라인 (F-14) ----------
+
+export type TimelineScope = { kind: 'board' } | { kind: 'items'; itemIds: string[] } | { kind: 'cluster'; clusterId: string }
+
+export interface TimelineEntry {
+  articleId: string
+  /** 이 기사의 보드 카드들 (같은 기사를 두 번 올렸으면 여러 개) */
+  itemIds: string[]
+  title: string
+  source: string
+  originalLink: string
+  publishedAt: string | null
+  /** 한국 시간 날짜 YYYY-MM-DD (발행일 미상이면 null) */
+  day: string | null
+  /** 연결선으로 이 기사에 이은 메모 */
+  memos: { itemId: string; content: string }[]
+}
+
+export interface Timeline {
+  scope: TimelineScope['kind']
+  seq: number
+  entries: TimelineEntry[]
+  undated: TimelineEntry[]
+  skipped: { notArticle: number; missing: number }
+}
+
+/** 발행 시각 순서의 타임라인 — 서버가 볼 때마다 계산하고 저장하지 않는다 */
+export function getTimeline(boardId: string, scope: TimelineScope): Promise<Timeline> {
+  const query =
+    scope.kind === 'items' ? `?items=${scope.itemIds.join(',')}` : scope.kind === 'cluster' ? `?cluster=${scope.clusterId}` : ''
+  return apiFetch<Timeline>(`/api/boards/${boardId}/timeline${query}`)
+}

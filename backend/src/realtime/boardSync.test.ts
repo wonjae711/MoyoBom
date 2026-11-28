@@ -238,6 +238,35 @@ describe.skipIf(!testDatabaseUrl)('실시간 협업 보드 (Socket.io + DB)', ()
     expect(await deleted).toMatchObject({ connectionId });
   });
 
+  it('[F-15] 잠그고 함께 옮기면 다른 사람에게 바로 반영되고, 잠긴 카드가 섞인 이동은 거절된다', async () => {
+    const { owner, friend } = await joinedPair();
+    const add = async (x: number) =>
+      ((await emit<{ item: BoardItem }>(owner, 'card:add', { boardId, type: 'memo', content: 'x', x, y: 0 })) as Ok<{ item: BoardItem }>).item;
+    const a = await add(0);
+    const b = await add(100);
+
+    const moved: { item: BoardItem }[] = [];
+    friend.on('card:moved', (e: { item: BoardItem }) => moved.push(e));
+    expect(await emit(owner, 'cards:move', { boardId, itemIds: [a.id, b.id], dx: 10, dy: 20 })).toMatchObject({ ok: true });
+    for (let i = 0; i < 50 && moved.length < 2; i++) await new Promise((r) => setTimeout(r, 10));
+    expect(moved.map((e) => [e.item.x, e.item.y]).sort()).toEqual([
+      [10, 20],
+      [110, 20],
+    ]);
+
+    const updated = next<{ item: BoardItem }>(owner, 'card:updated');
+    expect(await emit(friend, 'card:lock', { boardId, itemIds: [b.id], locked: true })).toMatchObject({ ok: true });
+    expect((await updated).item).toMatchObject({ id: b.id, locked: true });
+
+    expect(await emit(owner, 'cards:move', { boardId, itemIds: [a.id, b.id], dx: 5, dy: 5 })).toMatchObject({ ok: false, error: 'locked' });
+    expect(await emit(owner, 'card:move', { boardId, itemId: b.id, x: 0, y: 0 })).toMatchObject({ ok: false, error: 'locked' });
+    expect(await emit(owner, 'cards:move', { boardId, itemIds: [], dx: 5, dy: 5 })).toMatchObject({ ok: false, error: 'invalid' });
+
+    const moving = next<{ moves: unknown[] }>(friend, 'cards:moving');
+    owner.emit('cards:moving', { boardId, moves: [{ itemId: a.id, x: 1, y: 2 }] });
+    expect(await moving).toEqual({ boardId, moves: [{ itemId: a.id, x: 1, y: 2 }], by: ownerId });
+  });
+
   it('드래그 중 위치(card:moving)는 다른 사람에게 중계만 하고 DB에는 저장하지 않는다', async () => {
     const { owner, friend } = await joinedPair();
     const ack = await emit<{ item: BoardItem }>(owner, 'card:add', { boardId, type: 'memo', content: 'x', x: 0, y: 0 });

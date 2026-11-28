@@ -32,6 +32,7 @@ interface ItemRow {
   updated_at: Date;
   version: string;
   arranged: boolean;
+  locked: boolean;
   a_title: string | null;
   a_description: string | null;
   a_source: string | null;
@@ -46,7 +47,7 @@ interface ItemRow {
 const ITEM_COLUMNS = `
   bi.id, bi.item_type, bi.article_id, bi.content, bi.image_key, bi.position_x, bi.position_y,
   bi.rotation, bi.scale, bi.z_index, bi.created_by, bi.updated_at, bi.version::text AS version,
-  (bi.arranged_version IS NOT NULL) AS arranged,
+  (bi.arranged_version IS NOT NULL) AS arranged, bi.locked,
   a.title AS a_title, a.description AS a_description, a.source AS a_source, a.category AS a_category,
   a.original_link AS a_original_link, a.published_at AS a_published_at,
   a.created_at AS a_created_at, a.source_type AS a_source_type, a.image_url AS a_image_url`;
@@ -81,8 +82,13 @@ function toItem(row: ItemRow): BoardItem {
     updatedAt: row.updated_at.toISOString(),
     version: Number(row.version),
     arranged: row.arranged,
+    locked: row.locked,
   };
 }
+
+/** 한 번에 잠그거나 함께 옮길 수 있는 카드 수 (F-15) */
+export const MAX_GROUP_ITEMS = 100;
+const LOCKED_MESSAGE = '잠긴 카드는 옮기거나 돌리거나 크기를 바꿀 수 없어요. 먼저 잠금을 풀어 주세요';
 
 /** 자동 정렬 배치: 클러스터 카드 오른쪽에 3열 격자 (목업의 tidy 배치와 같은 간격) */
 export function arrangedPosition(cluster: { x: number; y: number }, index: number): { x: number; y: number } {
@@ -459,13 +465,78 @@ export class BoardService {
         `UPDATE board_items SET position_x = $3, position_y = $4, rotation = coalesce($5, rotation), scale = coalesce($7, scale),
            z_index = (SELECT coalesce(max(z_index), 0) + 1 FROM board_items WHERE board_id = $1),
            updated_at = now(), version = $6
-         WHERE board_id = $1 AND id = $2`,
+         WHERE board_id = $1 AND id = $2 AND NOT locked`,
         [boardId, itemId, to.x, to.y, to.rotation ?? null, seq, to.scale ?? null],
       );
-      if (!rowCount) throw new BoardError('not_found', '이미 삭제된 카드입니다');
+      if (!rowCount) {
+        await this.selectItem(client, boardId, itemId); // 없으면 not_found
+        throw new BoardError('locked', LOCKED_MESSAGE);
+      }
       await this.log(client, boardId, userId, 'card:move', { itemId, x: to.x, y: to.y, rotation: to.rotation, scale: to.scale });
       return this.selectItem(client, boardId, itemId);
     });
+  }
+
+  /**
+   * 여러 카드를 같은 거리(dx, dy)만큼 함께 옮긴다 (F-15) — 서로의 위치 관계가 그대로 유지된다.
+   * 하나라도 없거나(이미 삭제) 잠겨 있으면 아무것도 옮기지 않고 전체를 거절한다 (부분 저장 없음).
+   * 옮긴 카드들은 서로의 쌓임 순서를 지킨 채 맨 위로 올라온다
+   */
+  async moveItems(boardId: string, userId: string, itemIds: string[], delta: { dx: number; dy: number }): Promise<BoardItem[]> {
+    const ids = [...new Set(itemIds)];
+    if (ids.length === 0 || ids.length > MAX_GROUP_ITEMS) throw new BoardError('invalid', `카드는 한 번에 ${MAX_GROUP_ITEMS}장까지 옮길 수 있어요`);
+    return this.tx(async (client) => {
+      // 잠금을 먼저 잡고 권한을 본다 — 진행 중인 내보내기가 커밋된 뒤의 멤버 상태로 판단하도록 (L-06)
+      const seq = await this.bump(client, boardId);
+      await this.requireRole(boardId, userId, 'member', client);
+      const { rows } = await client.query<{ id: string; locked: boolean }>(
+        'SELECT id, locked FROM board_items WHERE board_id = $1 AND id = ANY($2::bigint[])',
+        [boardId, ids],
+      );
+      if (rows.length !== ids.length) throw new BoardError('not_found', '함께 옮기려던 카드 중 이미 삭제된 카드가 있어요');
+      if (rows.some((row) => row.locked)) throw new BoardError('locked', '잠긴 카드가 섞여 있어 함께 옮길 수 없어요. 잠금을 풀거나 선택에서 빼 주세요');
+      const { rows: moved } = await client.query<{ id: string }>(
+        `WITH top AS (SELECT coalesce(max(z_index), 0) AS z FROM board_items WHERE board_id = $1),
+              ranked AS (SELECT id, row_number() OVER (ORDER BY z_index, id) AS n FROM board_items WHERE board_id = $1 AND id = ANY($2::bigint[]))
+         UPDATE board_items bi SET position_x = bi.position_x + $3, position_y = bi.position_y + $4,
+           z_index = (SELECT z FROM top) + ranked.n, updated_at = now(), version = $5
+         FROM ranked WHERE bi.id = ranked.id
+         RETURNING bi.id`,
+        [boardId, ids, delta.dx, delta.dy, seq],
+      );
+      await this.log(client, boardId, userId, 'cards:move', { itemIds: ids, dx: delta.dx, dy: delta.dy });
+      return this.selectItems(client, boardId, moved.map((row) => row.id));
+    });
+  }
+
+  /**
+   * 카드 배치 잠금·풀기 (F-15). 보드 멤버 누구나 할 수 있다(2026-11-28 사용자 결정).
+   * 하나라도 없으면(이미 삭제) 전체를 거절한다. 이미 그 상태인 카드도 순번을 올려 모두의 화면을 같은 상태로 맞춘다
+   */
+  async setLocked(boardId: string, userId: string, itemIds: string[], locked: boolean): Promise<BoardItem[]> {
+    const ids = [...new Set(itemIds)];
+    if (ids.length === 0 || ids.length > MAX_GROUP_ITEMS) throw new BoardError('invalid', `카드는 한 번에 ${MAX_GROUP_ITEMS}장까지 잠글 수 있어요`);
+    return this.tx(async (client) => {
+      const seq = await this.bump(client, boardId);
+      await this.requireRole(boardId, userId, 'member', client);
+      const { rows } = await client.query<{ id: string }>(
+        `UPDATE board_items SET locked = $3, version = $4, updated_at = now()
+         WHERE board_id = $1 AND id = ANY($2::bigint[]) RETURNING id`,
+        [boardId, ids, locked, seq],
+      );
+      if (rows.length !== ids.length) throw new BoardError('not_found', '잠그려던 카드 중 이미 삭제된 카드가 있어요');
+      await this.log(client, boardId, userId, locked ? 'card:lock' : 'card:unlock', { itemIds: ids });
+      return this.selectItems(client, boardId, ids);
+    });
+  }
+
+  private async selectItems(db: Db, boardId: string, itemIds: string[]): Promise<BoardItem[]> {
+    const { rows } = await db.query<ItemRow>(
+      `SELECT ${ITEM_COLUMNS} FROM board_items bi LEFT JOIN articles a ON a.id = bi.article_id
+       WHERE bi.board_id = $1 AND bi.id = ANY($2::bigint[]) ORDER BY bi.id`,
+      [boardId, itemIds],
+    );
+    return rows.map(toItem);
   }
 
   /** 메모 내용 또는 사진 설명을 바꾼다 */
@@ -571,7 +642,7 @@ export class BoardService {
       const cluster = await this.clusterOf(client, boardId, clusterId);
       const { rows } = await client.query<{ id: string }>(
         `SELECT bi.id FROM cluster_items ci JOIN board_items bi ON bi.id = ci.board_item_id
-         WHERE ci.cluster_id = $1 ORDER BY bi.id`,
+         WHERE ci.cluster_id = $1 AND NOT bi.locked ORDER BY bi.id`,
         [clusterId],
       );
       const items: BoardItem[] = [];
@@ -608,6 +679,7 @@ export class BoardService {
          FROM cluster_items ci
          WHERE ci.cluster_id = $1 AND bi.id = ci.board_item_id
            AND bi.arranged_version IS NOT NULL AND bi.version = bi.arranged_version AND bi.prev_position_x IS NOT NULL
+           AND NOT bi.locked
          RETURNING bi.id`,
         [clusterId, seq],
       );

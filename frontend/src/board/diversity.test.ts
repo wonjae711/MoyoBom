@@ -19,6 +19,7 @@ function article(id: string, source: string, articleId = id): BoardItem {
     updatedAt: '',
     version: 1,
     arranged: false,
+    locked: false,
   }
 }
 

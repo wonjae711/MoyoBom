@@ -1,6 +1,6 @@
 import type { Server, Socket } from 'socket.io';
 import { z } from 'zod';
-import type { BoardService } from '../boards/service.js';
+import { MAX_GROUP_ITEMS, type BoardService } from '../boards/service.js';
 import { BoardError, type BoardCluster, type BoardItem } from '../boards/types.js';
 import { PhotoError, type PhotoService } from '../photos/service.js';
 
@@ -43,6 +43,15 @@ const schemas = {
     scale: z.number().finite().min(0.6).max(2.5).optional(),
   }),
   'card:update': z.object({ boardId: id, itemId: id, content: z.string().max(2000) }),
+  /** 여러 카드 함께 옮기기 (F-15) — 같은 거리만큼, 하나라도 잠겼거나 없으면 전체 거절 */
+  'cards:move': z.object({ boardId: id, itemIds: z.array(id).min(1).max(MAX_GROUP_ITEMS), dx: coord, dy: coord }),
+  /** 여러 카드를 끄는 중의 위치 (중계만) */
+  'cards:moving': z.object({
+    boardId: id,
+    moves: z.array(z.object({ itemId: id, x: coord, y: coord })).min(1).max(MAX_GROUP_ITEMS),
+  }),
+  /** 배치 잠금·풀기 (F-15) */
+  'card:lock': z.object({ boardId: id, itemIds: z.array(id).min(1).max(MAX_GROUP_ITEMS), locked: z.boolean() }),
   'card:delete': z.object({ boardId: id, itemId: id }),
   'connection:add': z.object({ boardId: id, fromId: id, toId: id }),
   'connection:delete': z.object({ boardId: id, connectionId: id }),
@@ -153,6 +162,24 @@ export function attachBoardSync(io: Server, boards: BoardService, photos?: Photo
       const item = await boards.moveItem(boardId, userId, itemId, to);
       socket.to(boardRoom(boardId)).emit('card:moved', { boardId, item, by: userId });
       return { ok: true, item };
+    });
+
+    on('cards:moving', async ({ boardId, moves }) => {
+      if (!socket.rooms.has(boardRoom(boardId))) return;
+      socket.volatile.to(boardRoom(boardId)).emit('cards:moving', { boardId, moves, by: userId });
+    });
+
+    // 함께 옮긴 카드는 카드마다 card:moved로 알린다 (자동 정렬과 같은 방식 — 클라이언트는 version으로 맞춘다)
+    on('cards:move', async ({ boardId, itemIds, dx, dy }) => {
+      const items = await boards.moveItems(boardId, userId, itemIds, { dx, dy });
+      for (const item of items) socket.to(boardRoom(boardId)).emit('card:moved', { boardId, item, by: userId });
+      return { ok: true, items };
+    });
+
+    on('card:lock', async ({ boardId, itemIds, locked }) => {
+      const items = await boards.setLocked(boardId, userId, itemIds, locked);
+      for (const item of items) socket.to(boardRoom(boardId)).emit('card:updated', { boardId, item, by: userId });
+      return { ok: true, items };
     });
 
     on('card:update', async ({ boardId, itemId, content }) => {

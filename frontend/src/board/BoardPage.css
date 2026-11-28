@@ -1944,3 +1944,207 @@
 .panel-error b {
   color: var(--fg-text);
 }
+
+/* ---------- F-15 여러 장 선택·배치 잠금 ---------- */
+
+.card--grouped {
+  border-color: var(--line-primary);
+  box-shadow:
+    0 0 0 2px var(--line-primary),
+    var(--card-shadow);
+}
+
+/* 잠긴 카드: 오른쪽 위 자물쇠 (카드 배율과 상관없이 같은 크기) */
+.card__lock {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--bg-primary-soft);
+  color: var(--fg-primary-ink);
+  transform-origin: 100% 0;
+  scale: calc(1 / var(--scale, 1));
+  pointer-events: none;
+}
+
+.card--locked {
+  cursor: default;
+}
+
+/* 범위 선택 사각형 (화면 좌표) */
+.canvas__marquee {
+  position: absolute;
+  z-index: 30;
+  border: 1px dashed var(--line-primary);
+  background: color-mix(in srgb, var(--bg-primary-soft) 45%, transparent);
+  pointer-events: none;
+}
+
+.board__group {
+  position: absolute;
+  left: 50%;
+  top: 68px;
+  z-index: 20;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px 6px 14px;
+  border: 1px solid var(--line-primary-line);
+  border-radius: 999px;
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-pop, 0 4px 16px rgba(0, 0, 0, 0.12));
+  font-size: 13.5px;
+  white-space: nowrap;
+}
+
+.board__group b {
+  color: var(--fg-primary-ink);
+  margin-right: 4px;
+}
+
+/* ---------- F-14 이슈 타임라인 ---------- */
+
+.timeline__head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.timeline__desc {
+  flex: 1;
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--fg-text-2);
+}
+
+.timeline__desc b {
+  color: var(--fg-text);
+}
+
+.timeline__empty {
+  padding: 24px 0;
+  text-align: center;
+  color: var(--fg-muted);
+}
+
+.timeline__note {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--fg-muted);
+  line-height: 1.5;
+}
+
+.timeline__days,
+.timeline__entries,
+.timeline__memos {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.timeline__days {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.timeline__days[aria-busy='true'] {
+  opacity: 0.6;
+}
+
+.timeline__day {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.timeline__day-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--fg-primary);
+}
+
+.timeline__entries {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-left: 14px;
+  border-left: 2px solid var(--line-primary-line);
+}
+
+.timeline__entry {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.timeline__dot {
+  position: absolute;
+  left: -20px;
+  top: 4px;
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--bg-pin, var(--line-primary));
+  box-shadow: 0 0 0 2px var(--bg-surface);
+}
+
+.timeline__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--fg-muted);
+}
+
+.timeline__meta time {
+  font-weight: 700;
+  color: var(--fg-text-2);
+}
+
+.timeline__title {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.timeline__actions {
+  display: flex;
+  gap: 10px;
+  font-size: 12.5px;
+}
+
+.timeline__memos {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.timeline__memo {
+  display: flex;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--bg-primary-soft);
+  color: var(--fg-text);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.timeline__memo:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
