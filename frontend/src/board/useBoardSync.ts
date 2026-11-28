@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { io, type Socket } from 'socket.io-client'
 import { confirmLink, dismissCluster, getBoard, moveCluster, runClusters } from './api'
 import { refreshSession } from '../api/client'
+import { watchSessionExpiry } from '../auth/socketSession'
 import type { FeedArticle } from '../feed/types'
 import {
   applyEvent,
@@ -150,6 +151,7 @@ export function useBoardSync(boardId: string, options: { onError?: (message: str
       buffer.current = []
       setStatus((prev) => (prev === 'gone' ? prev : 'reconnecting'))
     })
+    watchSessionExpiry(socket)
     socket.on('connect_error', (error) => {
       if (error.message !== 'unauthorized') return
       // 소켓 인증이 거절되면(access token 만료) 갱신 후 다시 연결 (F-07)

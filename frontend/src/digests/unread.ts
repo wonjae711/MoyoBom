@@ -2,6 +2,7 @@ import { useEffect, useRef, useSyncExternalStore } from 'react'
 import { io } from 'socket.io-client'
 import { listDigests, type Digest } from './api'
 import { notifyDigest } from './browserNotify'
+import { watchSessionExpiry } from '../auth/socketSession'
 
 /**
  * 안 읽은 다이제스트 개수와 새 다이제스트 도착 알림 (F-09).
@@ -75,6 +76,7 @@ export function useDigestSubscription(onOpen: () => void): void {
       if (connectedBefore) for (const listener of resyncListeners) listener()
       connectedBefore = true
     })
+    watchSessionExpiry(socket)
     socket.on('digest:new', ({ digest }: { digest: Digest }) => {
       refreshUnread()
       for (const listener of arrivalListeners) listener(digest)

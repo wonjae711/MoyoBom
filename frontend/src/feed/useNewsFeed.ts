@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { io } from 'socket.io-client'
 import { UnauthorizedError, apiFetch, refreshSession } from '../api/client'
+import { watchSessionExpiry } from '../auth/socketSession'
 import { CATCH_UP_PAGE_SIZE, catchUp, catchUpStart, cursorOf, laterCursor } from './catchUp'
 import { filterParams, matchesFilters, type FeedFilters } from './filters'
 import { mergeArticles } from './merge'
@@ -229,6 +230,7 @@ export function useNewsFeed(initialFilters: FeedFilters = {}, options: { holdNew
       markGap()
       setStatus('disconnected')
     })
+    watchSessionExpiry(socket)
     // 연결 단계에서 인증이 거절되면(access token 만료) 토큰을 갱신하고 다시 연결한다.
     // 갱신도 실패하면 REST 호출이 로그아웃 처리를 맡도록 sync를 부른다.
     socket.on('connect_error', (error) => {

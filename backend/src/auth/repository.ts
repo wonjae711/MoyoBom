@@ -45,27 +45,55 @@ export async function findUserById(pool: pg.Pool, id: string): Promise<PublicUse
   return rows[0] ? toPublicUser(rows[0]) : null;
 }
 
-export async function saveRefreshToken(pool: pg.Pool, userId: string, hash: string, expiresAt: Date): Promise<void> {
-  await pool.query('INSERT INTO refresh_tokens (user_id, token_hash, expires_at) VALUES ($1, $2, $3)', [
-    userId,
-    hash,
-    expiresAt,
-  ]);
+export async function saveRefreshToken(
+  pool: pg.Pool,
+  input: { userId: string; sessionId: string; hash: string; expiresAt: Date },
+): Promise<void> {
+  await pool.query(
+    'INSERT INTO refresh_tokens (user_id, session_id, token_hash, expires_at) VALUES ($1, $2, $3, $4)',
+    [input.userId, input.sessionId, input.hash, input.expiresAt],
+  );
 }
 
 /**
- * refresh token을 한 번 쓰고 없앤다(회전). 유효하면 주인의 user id, 없거나 만료됐으면 null.
- * DELETE ... RETURNING으로 처리해 같은 토큰으로 동시에 두 번 갱신해도 한쪽만 성공한다.
+ * refresh token을 새 것으로 바꾼다(회전). 유효하면 주인의 user id와 세션 id, 없거나 만료됐으면 null.
+ * 한 문장의 UPDATE라 같은 토큰으로 동시에 두 번 갱신해도 한쪽만 성공하고,
+ * 세션 행이 잠깐이라도 사라지는 순간이 없어 소켓 세션 확인이 회전 도중에 끊는 일이 없다.
+ * extend가 false면(사용자 활동이 아닌 자동 갱신) 세션 만료 시각은 그대로 둔다.
+ * 만료 확인과 갱신이 같은 문장이라, 이미 끝난 세션은 되살아나지 않는다. 만료된 토큰은 지운다.
  */
-export async function consumeRefreshToken(pool: pg.Pool, hash: string, now: Date): Promise<string | null> {
-  const { rows } = await pool.query<{ user_id: string; expires_at: Date }>(
-    'DELETE FROM refresh_tokens WHERE token_hash = $1 RETURNING user_id, expires_at',
-    [hash],
+export async function rotateRefreshToken(
+  pool: pg.Pool,
+  input: { hash: string; nextHash: string; nextExpiresAt: Date; now: Date; extend: boolean },
+): Promise<{ userId: string; sessionId: string } | null> {
+  const { rows } = await pool.query<{ user_id: string; session_id: string }>(
+    `UPDATE refresh_tokens
+     SET token_hash = $2, expires_at = CASE WHEN $5 THEN $3 ELSE expires_at END
+     WHERE token_hash = $1 AND expires_at > $4
+     RETURNING user_id, session_id`,
+    [input.hash, input.nextHash, input.nextExpiresAt, input.now, input.extend],
   );
   const row = rows[0];
-  return row && row.expires_at > now ? row.user_id : null;
+  if (row) return { userId: row.user_id, sessionId: row.session_id };
+  await deleteRefreshToken(pool, input.hash);
+  return null;
 }
 
-export async function deleteRefreshToken(pool: pg.Pool, hash: string): Promise<void> {
-  await pool.query('DELETE FROM refresh_tokens WHERE token_hash = $1', [hash]);
+/** 주어진 세션 중 refresh token이 아직 만료되지 않은(로그아웃·3시간 미사용이 아닌) 세션 */
+export async function findLiveSessions(pool: pg.Pool, sessionIds: string[], now: Date): Promise<Set<string>> {
+  if (sessionIds.length === 0) return new Set();
+  const { rows } = await pool.query<{ session_id: string }>(
+    'SELECT DISTINCT session_id FROM refresh_tokens WHERE session_id = ANY($1::uuid[]) AND expires_at > $2',
+    [sessionIds, now],
+  );
+  return new Set(rows.map((row) => row.session_id));
+}
+
+/** refresh token을 지운다. 지운 토큰의 세션 id (없던 토큰이면 null) */
+export async function deleteRefreshToken(pool: pg.Pool, hash: string): Promise<string | null> {
+  const { rows } = await pool.query<{ session_id: string }>(
+    'DELETE FROM refresh_tokens WHERE token_hash = $1 RETURNING session_id',
+    [hash],
+  );
+  return rows[0]?.session_id ?? null;
 }

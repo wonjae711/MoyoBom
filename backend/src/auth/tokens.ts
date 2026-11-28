@@ -14,9 +14,15 @@ function keyOf(secret: string): Uint8Array {
   return new TextEncoder().encode(secret);
 }
 
-export async function signAccessToken(userId: string, secret: string, now: Date = new Date()): Promise<string> {
+/** sid: 로그인 세션 id (refresh_tokens.session_id) — 열린 소켓이 아직 살아 있는 세션인지 확인할 때 쓴다 */
+export async function signAccessToken(
+  userId: string,
+  sessionId: string,
+  secret: string,
+  now: Date = new Date(),
+): Promise<string> {
   const issuedAt = Math.floor(now.getTime() / 1000);
-  return new SignJWT({})
+  return new SignJWT({ sid: sessionId })
     .setProtectedHeader({ alg: ALGORITHM })
     .setSubject(userId)
     .setIssuedAt(issuedAt)
@@ -24,14 +30,26 @@ export async function signAccessToken(userId: string, secret: string, now: Date 
     .sign(keyOf(secret));
 }
 
-/** 유효하면 사용자 id, 서명이 틀리거나 만료됐으면 null */
-export async function verifyAccessToken(token: string, secret: string): Promise<string | null> {
+export interface AccessSession {
+  userId: string;
+  /** sid가 없는 토큰(2026-10-16 이전 발급)이면 null */
+  sessionId: string | null;
+}
+
+/** 유효하면 사용자 id와 세션 id, 서명이 틀리거나 만료됐으면 null */
+export async function verifyAccessSession(token: string, secret: string): Promise<AccessSession | null> {
   try {
     const { payload } = await jwtVerify(token, keyOf(secret), { algorithms: [ALGORITHM] });
-    return typeof payload.sub === 'string' && /^\d+$/.test(payload.sub) ? payload.sub : null;
+    if (typeof payload.sub !== 'string' || !/^\d+$/.test(payload.sub)) return null;
+    return { userId: payload.sub, sessionId: typeof payload.sid === 'string' ? payload.sid : null };
   } catch {
     return null;
   }
+}
+
+/** 유효하면 사용자 id, 서명이 틀리거나 만료됐으면 null */
+export async function verifyAccessToken(token: string, secret: string): Promise<string | null> {
+  return (await verifyAccessSession(token, secret))?.userId ?? null;
 }
 
 /** refresh token 원문은 쿠키로만 보내고, DB에는 SHA-256 해시만 저장한다 */

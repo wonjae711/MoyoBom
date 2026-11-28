@@ -6,7 +6,7 @@ import { loadEnv } from './config/env.js';
 import { createPool, pingDb } from './db/pool.js';
 import { listFeed, listSources } from './news/feed.js';
 import { NewsEvents, createNewsCollector, startNewsSchedule } from './news/index.js';
-import { attachSocketAuth } from './realtime/auth.js';
+import { attachSocketAuth, endSocketSession, startSocketSessionCheck } from './realtime/auth.js';
 import { attachNewsFeed } from './realtime/newsFeed.js';
 import { attachBoardSync, type BoardNotifier } from './realtime/boardSync.js';
 import { BoardService } from './boards/service.js';
@@ -89,7 +89,14 @@ if (!photos) console.log('[photos] 사진 카드 꺼짐 (PHOTO_BUCKET 없음)');
 const app = createApp({
   checkDb: () => pingDb(pool),
   articles: { listFeed: (query) => listFeed(pool, query), listSources: () => listSources(pool) },
-  auth: { auth: authService, jwtSecret: env.JWT_SECRET, cookies },
+  auth: {
+    auth: authService,
+    jwtSecret: env.JWT_SECRET,
+    cookies,
+    liveSessions: (ids) => authService.liveSessions(ids),
+    // io는 아래에서 만들어진다 (로그아웃 요청은 서버가 뜬 뒤에만 온다)
+    onSessionEnded: (sessionId) => endSocketSession(io, sessionId),
+  },
   oauth: {
     auth: authService,
     cookies,
@@ -122,7 +129,9 @@ const server = createServer(app);
 
 // 개발 중에는 Vite 프록시, 배포에서는 Caddy가 같은 출처로 연결하므로 CORS를 열지 않는다.
 const io = new Server(server, { serveClient: false });
-attachSocketAuth(io, { jwtSecret: env.JWT_SECRET, appOrigin: env.APP_ORIGIN });
+const liveSessions = (ids: string[]) => authService.liveSessions(ids);
+attachSocketAuth(io, { jwtSecret: env.JWT_SECRET, appOrigin: env.APP_ORIGIN, liveSessions });
+const socketSessions = startSocketSessionCheck(io, { liveSessions });
 attachNewsFeed(io, newsEvents);
 const boardNotifier = attachBoardSync(io, boards, photos);
 const userNotifier = attachUserRooms(io);
@@ -140,6 +149,7 @@ server.listen(env.PORT, () => {
 
 function shutdown(signal: string): void {
   console.log(`[server] ${signal} 수신, 종료합니다`);
+  socketSessions.stop();
   void Promise.all([newsSchedule?.stop(), digestSchedule.stop(), photoSweep?.stop()]).finally(() => {
     // io.close()가 HTTP 서버도 함께 닫는다
     void io.close(() => {

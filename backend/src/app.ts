@@ -35,7 +35,7 @@ export function createApp(deps: AppDeps): Express {
 
   app.use('/api/auth', createAuthRouter(deps.auth));
   app.use('/api/auth', createOAuthRouter(deps.oauth));
-  const authed = requireAuth(deps.auth.jwtSecret);
+  const authed = requireAuth(deps.auth.jwtSecret, deps.auth.liveSessions);
   app.use('/api/articles', authed, createArticlesRouter(deps.articles));
   app.use('/api/boards', authed, createBoardsRouter(deps.boards));
   app.use('/api/invites', authed, createInvitesRouter(deps.boards));

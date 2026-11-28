@@ -1,6 +1,6 @@
 import { parseCookie } from 'cookie';
 import type { CookieOptions, RequestHandler, Response } from 'express';
-import { ACCESS_TOKEN_TTL_SECONDS, REFRESH_TOKEN_TTL_SECONDS, verifyAccessToken } from './tokens.js';
+import { ACCESS_TOKEN_TTL_SECONDS, REFRESH_TOKEN_TTL_SECONDS, verifyAccessSession } from './tokens.js';
 import type { AuthTokens } from './service.js';
 
 export const ACCESS_COOKIE = 'access_token';
@@ -47,16 +47,26 @@ export function readCookie(cookieHeader: string | undefined, name: string): stri
   return cookieHeader ? parseCookie(cookieHeader)[name] : undefined;
 }
 
-/** 로그인한 사용자만 통과. 통과하면 res.locals.userId에 사용자 id가 담긴다 */
-export function requireAuth(jwtSecret: string): RequestHandler {
+/** 주어진 세션 중 아직 살아 있는(로그아웃·3시간 미사용이 아닌) 세션 id (AuthService.liveSessions) */
+export type LiveSessions = (sessionIds: string[]) => Promise<Set<string>>;
+
+/**
+ * 로그인한 사용자만 통과. 통과하면 res.locals.userId에 사용자 id가 담긴다.
+ * liveSessions를 주면 access token의 세션(sid)이 아직 살아 있는지도 확인한다 —
+ * access token(15분)이 남아 있어도 로그아웃·3시간 미사용으로 끝난 세션이면 401.
+ * sid가 없는 예전 토큰도 401이라, 화면이 갱신해 sid가 있는 토큰을 받는다.
+ */
+export function requireAuth(jwtSecret: string, liveSessions?: LiveSessions): RequestHandler {
   return async (req, res, next) => {
     const token = readCookie(req.headers.cookie, ACCESS_COOKIE);
-    const userId = token ? await verifyAccessToken(token, jwtSecret) : null;
-    if (!userId) {
+    const session = token ? await verifyAccessSession(token, jwtSecret) : null;
+    const live =
+      session && (!liveSessions || (session.sessionId !== null && (await liveSessions([session.sessionId])).has(session.sessionId)));
+    if (!session || !live) {
       res.status(401).json({ error: '로그인이 필요합니다' });
       return;
     }
-    res.locals.userId = userId;
+    res.locals.userId = session.userId;
     next();
   };
 }

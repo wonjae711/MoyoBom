@@ -8,9 +8,12 @@ import { signAccessToken } from '../auth/tokens.js';
 export const TEST_JWT_SECRET = 'test-secret-that-is-at-least-32-characters-long';
 export const TEST_APP_ORIGIN = 'http://localhost:5173';
 
+/** 테스트 기본 세션 id (refresh_tokens.session_id를 쓰지 않는 테스트용) */
+export const TEST_SESSION_ID = '00000000-0000-4000-8000-000000000001';
+
 /** 로그인된 요청을 흉내 내는 Cookie 헤더 */
-export async function authCookie(userId = '1', now?: Date): Promise<string> {
-  return `${ACCESS_COOKIE}=${await signAccessToken(userId, TEST_JWT_SECRET, now)}`;
+export async function authCookie(userId = '1', now?: Date, sessionId = TEST_SESSION_ID): Promise<string> {
+  return `${ACCESS_COOKIE}=${await signAccessToken(userId, sessionId, TEST_JWT_SECRET, now)}`;
 }
 
 /** DB 없이 쓰는 인증 의존성 (인증 자체를 시험하지 않는 테스트용) */
@@ -18,7 +21,7 @@ export function fakeAuthDeps(): AuthRouteDeps {
   return {
     auth: {
       refresh: async () => null,
-      logout: async () => {},
+      logout: async () => null,
       getUser: async (id) => ({ id, email: null, nickname: '테스터', provider: 'kakao' }),
     },
     jwtSecret: TEST_JWT_SECRET,

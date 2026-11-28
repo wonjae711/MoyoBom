@@ -1,6 +1,6 @@
 # 모여봄 — ERD / 테이블 설계
 
-> Notion "ERD 테이블 구조" 페이지와 동기화됨 (최종 반영: 2026-10-10, ver.1.14)
+> Notion "ERD 테이블 구조" 페이지와 동기화됨 (최종 반영: 2026-10-10, ver.1.14 — ver.1.15는 아직 Notion 미반영)
 >
 > ver.1.1 변경: 소셜 로그인(카카오·네이버) 컬럼 추가, ARTICLES.category 추가, 임베딩 차원 확정(1536), BOARD_CONNECTIONS 중복 방지 제약 추가
 >
@@ -27,6 +27,8 @@
 > ver.1.12 변경 (2026-10-06, F-07): 이메일 가입·로그인 제거 — USERS.password_hash 삭제, UNIQUE(lower(email)) WHERE local 삭제, CHECK는 "소셜이면 provider_id 필수"로 단순화. provider='local'은 예전 이메일 계정 행(로그인 불가)으로만 남는다
 
 > ver.1.13 변경 (2026-10-06, 기사 사진): ARTICLES.image_url(대표 사진 주소 — 언론사가 밝힌 og:image, https만, 사진 파일은 저장하지 않음)·image_checked_at(주소 찾기를 시도한 시각, 못 찾아도 기록해 다시 가져오지 않음) 추가, INDEX(created_at DESC) WHERE image_checked_at IS NULL AND api_collected
+> ver.1.15 변경 (2026-11-28, F-07 실제 활동 기준 3시간): REFRESH_TOKENS.session_id(uuid, NOT NULL — 기존 토큰은 각자 새 세션) 추가·INDEX(session_id). 회전은 행을 지우고 새로 넣지 않고 같은 행의 token_hash·expires_at을 바꾼다
+
 > ver.1.14 변경 (2026-10-10, F-05 사진 카드·탐정 보드): BOARD_ITEMS.scale(카드 배율 0.6~2.5, 기본 1) 추가·CHECK, 새 카드는 rotation을 -4°~+4°로 저장(기존 기울기 0 카드도 한 번 기울임), photo 카드의 content는 사진 설명(선택), image_key는 `boards/{board_id}/{uuid}.확장자`
 
 ### 1. 시각화 다이어그램 (Mermaid)
@@ -196,8 +198,9 @@ int count "0 이상"
 REFRESH_TOKENS {
 bigint id PK
 bigint user_id FK
+uuid session_id "로그인 세션 id — 회전해도 유지, access token의 sid"
 string token_hash "UNIQUE, 원문 대신 해시 저장"
-timestamptz expires_at "발급 후 3시간(2026-10-14, 이전 14일)"
+timestamptz expires_at "마지막 활동 갱신 후 3시간(2026-11-28 활동 기준, 이전 14일)"
 timestamptz created_at
 }
 ```
@@ -217,6 +220,7 @@ timestamptz created_at
 | ARTICLES | CHECK(api_collected면 category·published_at 필수) | API 수집 기사의 필수값 보장. null 허용은 user_submitted만 |
 | REFRESH_TOKENS | UNIQUE(token_hash) | refresh token 조회·폐기 (F-07) |
 | REFRESH_TOKENS | INDEX(user_id), FK ON DELETE CASCADE | 사용자별 토큰 조회, 탈퇴 시 토큰 함께 삭제 |
+| REFRESH_TOKENS | INDEX(session_id) | 열린 소켓·API 요청의 세션이 살아 있는지 확인 (F-07, 2026-11-28) |
 | BOARD_MEMBERS | UNIQUE(board_id, user_id) | 동일 사용자 중복 참여 방지 |
 | BOARD_INVITES | UNIQUE(token) | 초대 링크 위조/충돌 방지 (F-07) |
 | BOARD_INVITES | UNIQUE(board_id) | 보드당 유효한 초대 링크 1개. 재발급하면 기존 링크가 무효가 된다 (F-07) |

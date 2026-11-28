@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { UnauthorizedError, apiFetch, logoutSession, onUnauthorized } from '../api/client'
+import { noteActivity, watchActivity } from './activity'
 import { setRecentLogin } from './recentLogin'
 import { AuthContext, type User } from './useAuth'
 
@@ -11,6 +12,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (user && user.provider !== 'local') setRecentLogin(user.provider)
   }, [user])
+
+  // 로그인 중에는 실제 입력이 있을 때만 세션(3시간)을 연장한다. 페이지를 연 것도 활동으로 본다
+  const signedIn = user !== null
+  useEffect(() => {
+    if (!signedIn) return
+    noteActivity()
+    return watchActivity()
+  }, [signedIn])
 
   useEffect(() => {
     // 쿠키가 남아 있으면 로그인 상태를 복원한다 (access token이 만료됐으면 apiFetch가 갱신을 시도)

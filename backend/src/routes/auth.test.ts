@@ -1,9 +1,11 @@
 import type pg from 'pg';
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { SignJWT } from 'jose';
 import { createApp } from '../app.js';
 import { ACCESS_COOKIE, REFRESH_COOKIE } from '../auth/http.js';
 import { AuthService } from '../auth/service.js';
+import { verifyAccessSession } from '../auth/tokens.js';
 import { TEST_APP_ORIGIN, TEST_JWT_SECRET, fakeBoardDeps, fakeOAuthDeps } from '../test/auth.js';
 import { createTestPool, testDatabaseUrl } from '../test/db.js';
 
@@ -17,6 +19,8 @@ describe.skipIf(!testDatabaseUrl)('인증 API (DB)', () => {
   let pool: pg.Pool;
   let service: AuthService;
   let app: ReturnType<typeof createApp>;
+  /** 로그아웃으로 끝난 세션 (onSessionEnded 기록) */
+  let ended: string[];
 
   /** 카카오로 로그인한 상태의 쿠키 (소셜 콜백이 심어 주는 것과 같다) */
   async function session(providerId = '42') {
@@ -30,10 +34,17 @@ describe.skipIf(!testDatabaseUrl)('인증 API (DB)', () => {
   beforeEach(async () => {
     await pool.query('TRUNCATE users, refresh_tokens RESTART IDENTITY CASCADE');
     service = new AuthService({ pool, jwtSecret: TEST_JWT_SECRET });
+    ended = [];
     app = createApp({
       checkDb: async () => true,
       articles: { listFeed: async () => ({ articles: [], nextCursor: null, collectedCursor: null }) },
-      auth: { auth: service, jwtSecret: TEST_JWT_SECRET, cookies: { secure: false } },
+      auth: {
+        auth: service,
+        jwtSecret: TEST_JWT_SECRET,
+        cookies: { secure: false },
+        liveSessions: (ids) => service.liveSessions(ids),
+        onSessionEnded: (sid) => void ended.push(sid),
+      },
       oauth: fakeOAuthDeps(),
       boards: fakeBoardDeps(),
       appOrigin: TEST_APP_ORIGIN,
@@ -95,6 +106,103 @@ describe.skipIf(!testDatabaseUrl)('인증 API (DB)', () => {
       expect(renewed.status).toBe(200);
       expect(cookieOf(renewed, 'refresh_token')).toMatch(/Max-Age=10800/);
       expect(await expiresIn()).toBeGreaterThan(3 * 3600 - 60);
+    });
+
+    it('갱신해도 로그인 세션 id는 그대로 이어지고, 로그인마다 새 세션이 열린다', async () => {
+      const sessionOf = async (cookie: string) =>
+        (await verifyAccessSession(cookie.split('=')[1]!.split(';')[0]!, TEST_JWT_SECRET))!.sessionId!;
+      const { access, refresh } = await session();
+      const renewed = await request(app).post('/api/auth/refresh').set('Cookie', refresh);
+      const sid = await sessionOf(access);
+      expect(await sessionOf(cookieOf(renewed, 'access_token')!)).toBe(sid);
+      expect(await sessionOf((await session()).access)).not.toBe(sid);
+    });
+
+    it('살아 있는 세션만 돌려준다 — 3시간 미사용(만료)·로그아웃한 세션은 빠진다', async () => {
+      const sidOf = async (access: string) => (await verifyAccessSession(access.split('=')[1]!, TEST_JWT_SECRET))!.sessionId!;
+      const live = await session('1');
+      const idle = await session('2');
+      const loggedOut = await session('3');
+      await pool.query(
+        "UPDATE refresh_tokens SET expires_at = now() - interval '1 second' WHERE session_id = $1",
+        [await sidOf(idle.access)],
+      );
+      await request(app).post('/api/auth/logout').set('Cookie', loggedOut.refresh);
+
+      const ids = await Promise.all([live, idle, loggedOut].map((s) => sidOf(s.access)));
+      expect(await service.liveSessions(ids)).toEqual(new Set([ids[0]]));
+      expect(await service.liveSessions([])).toEqual(new Set());
+    });
+
+    it('만료된 refresh token으로 갱신을 시도하면 그 행을 지운다', async () => {
+      const { refresh } = await session();
+      await pool.query("UPDATE refresh_tokens SET expires_at = now() - interval '1 second'");
+      await request(app).post('/api/auth/refresh').set('Cookie', refresh);
+      expect((await pool.query('SELECT count(*)::int AS n FROM refresh_tokens')).rows[0]).toEqual({ n: 0 });
+    });
+
+    describe('실제 활동 기준 3시간 (2026-10-16 사용자 결정)', () => {
+      const expiresIn = async () =>
+        (await pool.query<{ s: number }>('SELECT extract(epoch FROM max(expires_at) - now())::int AS s FROM refresh_tokens')).rows[0]!.s;
+      const sidOf = async (access: string) =>
+        (await verifyAccessSession(access.split('=')[1]!.split(';')[0]!, TEST_JWT_SECRET))!.sessionId!;
+
+      it('자동 갱신({activity:false})은 access만 새로 주고 세션 만료 시각은 연장하지 않는다', async () => {
+        const { refresh } = await session();
+        await pool.query("UPDATE refresh_tokens SET expires_at = now() + interval '5 minutes'");
+        const renewed = await request(app).post('/api/auth/refresh').set('Cookie', refresh).send({ activity: false });
+        expect(renewed.status).toBe(200);
+        expect(cookieOf(renewed, 'access_token')).toBeDefined();
+        expect(await expiresIn()).toBeLessThanOrEqual(5 * 60);
+
+        // 본문이 없거나 activity:true면 사용자 활동 — 새 3시간
+        const next = cookieOf(renewed, 'refresh_token')!.split(';')[0]!;
+        expect((await request(app).post('/api/auth/refresh').set('Cookie', next).send({ activity: true })).status).toBe(200);
+        expect(await expiresIn()).toBeGreaterThan(3 * 3600 - 60);
+      });
+
+      it('끝난 세션은 활동 갱신으로도 되살아나지 않는다 — 다시 로그인해야 한다', async () => {
+        const { refresh } = await session();
+        await pool.query("UPDATE refresh_tokens SET expires_at = now() - interval '1 second'");
+        expect((await request(app).post('/api/auth/refresh').set('Cookie', refresh).send({ activity: true })).status).toBe(401);
+        expect((await request(app).post('/api/auth/refresh').set('Cookie', refresh)).status).toBe(401);
+      });
+
+      it('[보안] access token(15분)이 남아 있어도 끝난 세션이면 보호된 API는 401', async () => {
+        const idle = await session('1');
+        const loggedOut = await session('2');
+        await pool.query("UPDATE refresh_tokens SET expires_at = now() - interval '1 second' WHERE session_id = $1", [
+          await sidOf(idle.access),
+        ]);
+        await request(app).post('/api/auth/logout').set('Cookie', loggedOut.refresh);
+        for (const { access } of [idle, loggedOut]) {
+          expect((await request(app).get('/api/articles').set('Cookie', access)).status).toBe(401);
+          expect((await request(app).get('/api/auth/me').set('Cookie', access)).status).toBe(401);
+        }
+      });
+
+      it('세션 id(sid)가 없는 예전 access token은 401 — 화면이 갱신해 sid가 있는 토큰을 받는다', async () => {
+        const { refresh } = await session();
+        const now = Math.floor(Date.now() / 1000);
+        const legacy = await new SignJWT({})
+          .setProtectedHeader({ alg: 'HS256' })
+          .setSubject('1')
+          .setIssuedAt(now)
+          .setExpirationTime(now + 600)
+          .sign(new TextEncoder().encode(TEST_JWT_SECRET));
+        expect((await request(app).get('/api/articles').set('Cookie', `${ACCESS_COOKIE}=${legacy}`)).status).toBe(401);
+        const renewed = await request(app).post('/api/auth/refresh').set('Cookie', refresh);
+        const access = cookieOf(renewed, 'access_token')!.split(';')[0]!;
+        expect((await request(app).get('/api/articles').set('Cookie', access)).status).toBe(200);
+      });
+
+      it('로그아웃하면 끝난 세션 id를 알려 열린 소켓을 바로 끊게 한다', async () => {
+        const { access, refresh } = await session();
+        await request(app).post('/api/auth/logout').set('Cookie', refresh);
+        expect(ended).toEqual([await sidOf(access)]);
+        await request(app).post('/api/auth/logout').set('Cookie', refresh); // 이미 끝난 토큰은 알리지 않음
+        expect(ended).toHaveLength(1);
+      });
     });
 
     it('로그아웃하면 refresh token이 폐기되고 쿠키가 지워진다', async () => {

@@ -28,7 +28,8 @@ export function onUnauthorized(listener: Listener): () => void {
   return () => unauthorizedListeners.delete(listener)
 }
 
-let refreshing: Promise<boolean> | null = null
+/** 진행 중인 갱신 — 자동 갱신(auto)과 활동 갱신(activity)을 따로 묶는다 */
+const refreshing: { auto: Promise<boolean> | null; activity: Promise<boolean> | null } = { auto: null, activity: null }
 
 /**
  * 같은 브라우저의 다른 탭과도 한 번에 하나만 실행한다 (L-01, Web Locks API).
@@ -44,16 +45,48 @@ function acrossTabs<T>(fn: () => Promise<T>): Promise<T> {
  * 여러 요청이 동시에 401을 받아도 갱신 요청은 한 번만 보낸다 (refresh token은 한 번 쓰면 바뀌기 때문).
  * 여러 탭이 동시에 갱신하면 한 탭만 성공하고 나머지 탭의 실패 응답이 새 쿠키를 지울 수 있어서,
  * 탭 사이에서도 줄을 세운다. 기다린 탭은 앞 탭이 받은 새 쿠키로 요청하므로 실패하지 않는다.
+ *
+ * activity: 사용자가 실제로 쓰는 중이라 세션(3시간)을 연장하는 갱신인지 (auth/activity.ts만 true).
+ * 401·소켓 거절 때의 자동 갱신은 access만 새로 받고 만료 시각은 그대로 둔다 — 방치한 탭의
+ * 자동 요청이 세션을 계속 늘리지 않게 (F-07 실제 활동 기준 3시간, 2026-10-16 사용자 결정).
+ * 탭 안에서도 두 종류가 겹치면 앞 갱신이 끝난 뒤 보낸다 (같은 refresh token을 두 번 쓰지 않게).
  */
-export function refreshSession(): Promise<boolean> {
-  refreshing ??= acrossTabs(() =>
-    fetch('/api/auth/refresh', { method: 'POST' })
-      .then((res) => res.ok)
-      .catch(() => false),
-  ).finally(() => {
-    refreshing = null
-  })
-  return refreshing
+export function refreshSession(options: { activity?: boolean } = {}): Promise<boolean> {
+  const kind = options.activity ? 'activity' : 'auto'
+  const pending = refreshing[kind]
+  if (pending) return pending
+  const before = refreshing.auto ?? refreshing.activity
+  const run = (before ?? Promise.resolve(true))
+    .then(() =>
+      acrossTabs(() =>
+        fetch('/api/auth/refresh', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ activity: kind === 'activity' }),
+        })
+          .then((res) => res.ok)
+          .catch(() => false),
+      ),
+    )
+    .finally(() => {
+      refreshing[kind] = null
+    })
+  refreshing[kind] = run
+  return run
+}
+
+/**
+ * 서버가 소켓에 session:expired를 보냈을 때(로그아웃·3시간 미사용) 지금 쿠키로 아직 로그인돼 있는지 확인한다.
+ * 다른 탭에서 새로 로그인한 경우만 true(소켓을 다시 연결), 아니면 apiFetch가 로그아웃 상태로 알린다.
+ * 끝난 세션은 서버가 되살리지 않으므로 이 확인이 세션을 연장하지는 않는다.
+ */
+export async function confirmSession(): Promise<boolean> {
+  try {
+    await apiFetch('/api/auth/me')
+    return true
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -61,7 +94,7 @@ export function refreshSession(): Promise<boolean> {
  * 진행 중인 갱신과 같은 줄(탭 사이 포함)에 서므로, 갱신이 로그아웃 뒤에 새 쿠키를 다시 심는 일이 없다.
  */
 export async function logoutSession(): Promise<void> {
-  if (refreshing) await refreshing
+  await Promise.all([refreshing.auto, refreshing.activity])
   let res: Response
   try {
     res = await acrossTabs(() => fetch('/api/auth/logout', { method: 'POST' }))
