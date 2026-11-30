@@ -141,7 +141,7 @@ export function attachBoardSync(io: Server, boards: BoardService, photos?: Photo
       if (input.type === 'photo') {
         // 사진 기능이 꺼져 있으면(버킷 미설정) 사진 카드를 받지 않는다
         if (!photos) throw new BoardError('invalid', '사진 카드를 사용할 수 없습니다');
-        await photos.verifyUpload(boardId, input.imageKey);
+        await photos.verifyUpload(boardId, userId, input.imageKey);
       }
       const item = await boards.addItem(
         boardId,

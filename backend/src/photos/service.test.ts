@@ -63,16 +63,16 @@ describe.skipIf(!testDatabaseUrl)('사진 카드 PhotoService (F-05, DB)', () =>
   describe('카드 만들기 전 확인', () => {
     it('이 보드에 실제로 올라간 사진만 통과한다', async () => {
       const key = `boards/${boardId}/${UUID}.png`;
-      expect(await errorOf(photos.verifyUpload(boardId, key))).toMatchObject({ code: 'not_uploaded' });
+      expect(await errorOf(photos.verifyUpload(boardId, owner, key))).toMatchObject({ code: 'not_uploaded' });
       storage.put(key);
-      await expect(photos.verifyUpload(boardId, key)).resolves.toBeUndefined();
+      await expect(photos.verifyUpload(boardId, owner, key)).resolves.toBeUndefined();
     });
 
     it('[예외] 다른 보드의 key·엉뚱한 모양은 invalid', async () => {
       const other = `boards/999/${UUID}.png`;
       storage.put(other);
       for (const key of [other, '../secret', `boards/${boardId}/x.png`, `boards/${boardId}/${UUID}.gif`]) {
-        const error = await errorOf(photos.verifyUpload(boardId, key));
+        const error = await errorOf(photos.verifyUpload(boardId, owner, key));
         expect(error).toBeInstanceOf(BoardError);
         expect(error).toMatchObject({ code: 'invalid' });
       }
@@ -81,7 +81,7 @@ describe.skipIf(!testDatabaseUrl)('사진 카드 PhotoService (F-05, DB)', () =>
     it('[예외] 조건에 안 맞는 파일이 올라가 있으면 거절하고 지운다', async () => {
       const key = `boards/${boardId}/${UUID}.png`;
       storage.put(key, { contentType: 'text/html' });
-      expect(await errorOf(photos.verifyUpload(boardId, key))).toMatchObject({ code: 'invalid_type' });
+      expect(await errorOf(photos.verifyUpload(boardId, owner, key))).toMatchObject({ code: 'invalid_type' });
       expect(storage.objects.has(key)).toBe(false);
     });
   });

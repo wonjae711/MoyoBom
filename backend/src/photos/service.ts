@@ -64,8 +64,13 @@ export class PhotoService {
     return { key, ...ticket };
   }
 
-  /** card:add(photo) 전에: 이 보드의 key 모양인지, 실제로 올라갔고 조건에 맞는지 */
-  async verifyUpload(boardId: string, key: string): Promise<void> {
+  /**
+   * card:add(photo) 전에: 멤버인지, 이 보드의 key 모양인지, 실제로 올라갔고 조건에 맞는지.
+   * 멤버 확인을 S3 확인(HeadObject)·삭제보다 먼저 한다 — 비멤버가 저장소 작업을 일으키지 못하게 (Codex F-REV-02 / R-02).
+   * 카드 저장 트랜잭션(addItem)도 보드 잠금 안에서 다시 확인한다 (그 사이 내보내진 경우)
+   */
+  async verifyUpload(boardId: string, userId: string, key: string): Promise<void> {
+    await this.requireMember(boardId, userId);
     const shape = new RegExp(`^boards/${boardId}/[0-9a-f-]{36}\\.(jpg|png|webp)$`);
     if (!shape.test(key)) throw new BoardError('invalid', '잘못된 사진입니다');
     const head = await this.storage.head(key);

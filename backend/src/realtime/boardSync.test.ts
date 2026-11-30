@@ -3,7 +3,7 @@ import type { AddressInfo } from 'node:net';
 import type pg from 'pg';
 import { Server } from 'socket.io';
 import { io as connect, type Socket } from 'socket.io-client';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BoardService } from '../boards/service.js';
 import type { BoardItem, BoardSnapshot } from '../boards/types.js';
 import { TEST_APP_ORIGIN, TEST_JWT_SECRET, authCookie } from '../test/auth.js';
@@ -378,6 +378,25 @@ describe.skipIf(!testDatabaseUrl)('실시간 협업 보드 (Socket.io + DB)', ()
       expect(await emit(stranger, 'card:add', { boardId, type: 'photo', imageKey: photoKey(), x: 0, y: 0 })).toMatchObject({
         ok: false, error: 'not_found',
       });
+    });
+
+    it('[예외] 비멤버·내보내진 사용자의 요청은 S3 확인·삭제 전에 거절한다 (Codex F-REV-02)', async () => {
+      const { friend } = await joinedPair();
+      const strangerId = await createUser(pool, '외부인');
+      const stranger = await client(strangerId);
+      // 조건에 안 맞는 파일 — 멤버 요청이었다면 확인 뒤 지워졌을 것
+      storage.put(photoKey(), { contentType: 'text/html' });
+      const head = vi.spyOn(storage, 'head');
+      const remove = vi.spyOn(storage, 'delete');
+      const add = (socket: typeof stranger) => emit(socket, 'card:add', { boardId, type: 'photo', imageKey: photoKey(), x: 0, y: 0 });
+
+      expect(await add(stranger)).toMatchObject({ ok: false, error: 'not_found' });
+      await boards.removeMember(boardId, ownerId, friendId);
+      expect(await add(friend)).toMatchObject({ ok: false, error: 'not_found' });
+
+      expect(head).not.toHaveBeenCalled();
+      expect(remove).not.toHaveBeenCalled();
+      expect(storage.objects.has(photoKey())).toBe(true);
     });
   });
 });
