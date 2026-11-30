@@ -2,7 +2,8 @@ import { useEffect, useRef, useSyncExternalStore } from 'react'
 import { io } from 'socket.io-client'
 import { listDigests, type Digest } from './api'
 import { notifyDigest } from './browserNotify'
-import { watchSessionExpiry } from '../auth/socketSession'
+import { confirmSession } from '../api/client'
+import { reconnectAfterRefresh, watchSessionExpiry } from '../auth/socketSession'
 
 /**
  * 안 읽은 다이제스트 개수와 새 다이제스트 도착 알림 (F-09).
@@ -77,12 +78,16 @@ export function useDigestSubscription(onOpen: () => void): void {
       connectedBefore = true
     })
     watchSessionExpiry(socket)
+    // access token이 만료된 뒤 다시 연결하면 거절된다 — 갱신 후 한 번 다시 연결하고,
+    // 안 되면 로그인 상태를 확인해 로그아웃이면 화면이 로그인 안내로 바뀐다 (Codex F-REV-01)
+    const stopReconnect = reconnectAfterRefresh(socket, () => void confirmSession())
     socket.on('digest:new', ({ digest }: { digest: Digest }) => {
       refreshUnread()
       for (const listener of arrivalListeners) listener(digest)
       notifyDigest(digest, () => open.current())
     })
     return () => {
+      stopReconnect()
       socket.disconnect()
     }
   }, [])
