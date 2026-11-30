@@ -88,6 +88,16 @@ describe.skipIf(!testDatabaseUrl)('F-14 이슈 타임라인 (DB)', () => {
     expect(timeline.skipped).toEqual({ notArticle: 0, missing: 0 });
   });
 
+  it('범위 밖 기사에만 이어진 메모는 표시되지 않으므로 빠진 카드로 센다 (Codex F-REV-03)', async () => {
+    const article = await articleCard('고르지 않은 기사', '2026-11-28T00:00:00Z');
+    const memo = await boards.addItem(boardId, owner, { type: 'memo', content: '메모만 골랐음', x: 0, y: 0 });
+    await boards.addConnection(boardId, owner, memo.id, article.id);
+
+    const timeline = await run({ kind: 'items', itemIds: [memo.id] });
+    expect(timeline.entries).toEqual([]);
+    expect(timeline.skipped).toEqual({ notArticle: 1, missing: 0 });
+  });
+
   it('고른 카드만 보여 주고, 그 사이 지워진 카드는 빼고 개수를 알린다', async () => {
     const a = await articleCard('a', '2026-11-28T00:00:00Z');
     const b = await articleCard('b', '2026-11-28T01:00:00Z');

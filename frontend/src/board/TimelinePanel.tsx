@@ -109,7 +109,7 @@ export function TimelinePanel({ boardId, scope, label, refreshKey, onShowCard, o
       {timeline && (timeline.skipped.notArticle > 0 || timeline.skipped.missing > 0) && (
         <p className="timeline__note">
           {timeline.skipped.notArticle > 0 &&
-            `기사가 아닌 카드 ${timeline.skipped.notArticle}장은 빼고 보여 줘요. 메모는 연결선으로 기사에 이으면 그 기사 아래에 함께 보여요. `}
+            `기사가 아닌 카드 ${timeline.skipped.notArticle}장은 빼고 보여 줘요. 메모는 연결선으로 기사에 잇고 그 기사도 함께 고르면 기사 아래에 보여요. `}
           {timeline.skipped.missing > 0 && `그 사이 지워진 카드 ${timeline.skipped.missing}장은 뺐어요.`}
         </p>
       )}

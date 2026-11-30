@@ -63,7 +63,7 @@ export async function buildTimeline(
 ): Promise<Timeline> {
   const snapshot = await boards.getSnapshot(input.boardId, input.userId);
   const links = memoLinks(snapshot);
-  const { articles, skipped } = pick(snapshot, input.scope, links.linked);
+  const { articles, skipped } = pick(snapshot, input.scope, links.byArticleCard);
   const { entries, undated } = normalize(articles);
   const attach = (entry: TimelineEntry): TimelineEntry => {
     const memos = new Map<string, TimelineMemo>();
@@ -82,7 +82,7 @@ export async function buildTimeline(
 }
 
 /** 범위 고르기: 보드 전체 / 고른 카드 / AI 이슈 묶음 */
-function pick(snapshot: BoardSnapshot, scope: TimelineScope, linkedMemos: Set<string>) {
+function pick(snapshot: BoardSnapshot, scope: TimelineScope, memosByArticleCard: Map<string, TimelineMemo[]>) {
   const byId = new Map(snapshot.items.map((item) => [item.id, item]));
   let ids: string[];
   if (scope.kind === 'board') ids = snapshot.items.map((item) => item.id);
@@ -94,8 +94,10 @@ function pick(snapshot: BoardSnapshot, scope: TimelineScope, linkedMemos: Set<st
   }
   const present = ids.map((id) => byId.get(id)).filter((item): item is BoardItem => Boolean(item));
   const articles = present.filter((item) => item.type === 'article' && item.articleId && item.article);
-  // 연결선으로 기사에 이어진 메모는 기사 아래에 붙으므로 "빠진 카드"로 세지 않는다
-  const notArticle = present.filter((item) => !articles.includes(item) && !(item.type === 'memo' && linkedMemos.has(item.id))).length;
+  // 이번 범위의 기사에 연결선으로 이어진 메모는 그 기사 아래에 붙으므로 "빠진 카드"로 세지 않는다.
+  // 범위 밖 기사에만 이어진 메모는 표시되지 않으니 빠진 카드로 센다 (Codex F-REV-03)
+  const shownMemos = new Set(articles.flatMap((item) => (memosByArticleCard.get(item.id) ?? []).map((memo) => memo.itemId)));
+  const notArticle = present.filter((item) => !articles.includes(item) && !shownMemos.has(item.id)).length;
   return { articles, skipped: { notArticle, missing: ids.length - present.length } };
 }
 
@@ -153,17 +155,15 @@ function validate(snapshot: BoardSnapshot, timeline: Timeline): void {
 function memoLinks(snapshot: BoardSnapshot) {
   const items = new Map(snapshot.items.map((item) => [item.id, item]));
   const byArticleCard = new Map<string, TimelineMemo[]>();
-  const linked = new Set<string>();
   for (const { fromId, toId } of snapshot.connections) {
     const a = items.get(fromId);
     const b = items.get(toId);
     if (!a || !b) continue;
     const [article, memo] = a.type === 'article' && b.type === 'memo' ? [a, b] : b.type === 'article' && a.type === 'memo' ? [b, a] : [];
     if (!article || !memo) continue;
-    linked.add(memo.id);
     const list = byArticleCard.get(article.id) ?? [];
     list.push({ itemId: memo.id, content: memo.content ?? '' });
     byArticleCard.set(article.id, list);
   }
-  return { linked, byArticleCard };
+  return { byArticleCard };
 }
