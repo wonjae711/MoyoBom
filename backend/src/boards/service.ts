@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import type pg from 'pg';
 import type { CategoryCode } from '../news/types.js';
+import { arrangeLayout, cardBox, clusterBox, type LayoutCard } from './arrangeLayout.js';
 import {
   BoardError,
   type BoardItem,
@@ -90,10 +91,6 @@ function toItem(row: ItemRow): BoardItem {
 export const MAX_GROUP_ITEMS = 100;
 const LOCKED_MESSAGE = '잠긴 카드는 옮기거나 돌리거나 크기를 바꿀 수 없어요. 먼저 잠금을 풀어 주세요';
 
-/** 자동 정렬 배치: 클러스터 카드 오른쪽에 3열 격자 (목업의 tidy 배치와 같은 간격) */
-export function arrangedPosition(cluster: { x: number; y: number }, index: number): { x: number; y: number } {
-  return { x: cluster.x + 260 + (index % 3) * 232, y: cluster.y + Math.floor(index / 3) * 190 };
-}
 
 export interface NewCluster {
   title: string;
@@ -640,14 +637,33 @@ export class BoardService {
       const seq = await this.bump(client, boardId);
       await this.requireRole(boardId, userId, 'member', client);
       const cluster = await this.clusterOf(client, boardId, clusterId);
-      const { rows } = await client.query<{ id: string }>(
-        `SELECT bi.id FROM cluster_items ci JOIN board_items bi ON bi.id = ci.board_item_id
-         WHERE ci.cluster_id = $1 AND NOT bi.locked ORDER BY bi.id`,
-        [clusterId],
+      // 보드의 모든 카드: 이 클러스터에서 옮길 카드(잠기지 않은 것)와 피해야 할 나머지 카드
+      const { rows: all } = await client.query<{
+        id: string; type: LayoutCard['type']; scale: number; x: number; y: number; has_image: boolean; moving: boolean;
+      }>(
+        `SELECT bi.id, bi.item_type AS type, bi.scale, bi.position_x AS x, bi.position_y AS y,
+                (a.image_url IS NOT NULL) AS has_image,
+                (ci.board_item_id IS NOT NULL AND NOT bi.locked) AS moving
+         FROM board_items bi
+         LEFT JOIN articles a ON a.id = bi.article_id
+         LEFT JOIN cluster_items ci ON ci.board_item_id = bi.id AND ci.cluster_id = $2
+         WHERE bi.board_id = $1 ORDER BY bi.id`,
+        [boardId, clusterId],
       );
+      const { rows: others } = await client.query<{ x: number; y: number }>(
+        'SELECT x, y FROM clusters WHERE board_id = $1 AND id <> $2',
+        [boardId, clusterId],
+      );
+      const rows = all.filter((r) => r.moving);
+      const toCard = (r: (typeof all)[number]) => ({ type: r.type, scale: Number(r.scale), hasImage: r.has_image });
+      const obstacles = [
+        ...all.filter((r) => !r.moving).map((r) => cardBox({ ...toCard(r), x: r.x, y: r.y })),
+        ...others.map(clusterBox),
+      ];
+      const positions = arrangeLayout(cluster, rows.map(toCard), obstacles);
       const items: BoardItem[] = [];
       for (const [index, row] of rows.entries()) {
-        const to = arrangedPosition(cluster, index);
+        const to = positions[index]!;
         await client.query(
           `UPDATE board_items SET
              prev_position_x = coalesce(prev_position_x, position_x), prev_position_y = coalesce(prev_position_y, position_y),
