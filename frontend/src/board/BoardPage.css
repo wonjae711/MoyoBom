@@ -1014,6 +1014,17 @@
   cursor: default;
 }
 
+.cluster-card--movable {
+  cursor: grab;
+  touch-action: none;
+}
+
+.cluster-card--dragging {
+  cursor: grabbing;
+  z-index: 99996;
+  box-shadow: 0 12px 28px rgb(0 0 0 / 0.25);
+}
+
 .cluster-card__label {
   display: flex;
   align-items: center;

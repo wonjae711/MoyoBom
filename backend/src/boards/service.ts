@@ -614,6 +614,18 @@ export class BoardService {
     });
   }
 
+  /** AI 이슈 카드 옮기기: 클러스터 카드 좌표만 바꾼다 (묶인 카드는 그대로 — 다시 "자동 정렬"하면 새 자리 주위로 모인다) */
+  async placeCluster(boardId: string, userId: string, clusterId: string, x: number, y: number): Promise<{ seq: number; clusters: BoardCluster[] }> {
+    return this.tx(async (client) => {
+      const seq = await this.bump(client, boardId);
+      await this.requireRole(boardId, userId, 'member', client);
+      const { rowCount } = await client.query('UPDATE clusters SET x = $3, y = $4 WHERE board_id = $1 AND id = $2', [boardId, clusterId, x, y]);
+      if (!rowCount) throw new BoardError('not_found', '이미 사라진 클러스터입니다');
+      await this.log(client, boardId, userId, 'cluster:place', { clusterId, x, y });
+      return { seq, clusters: await this.listClusters(boardId, client) };
+    });
+  }
+
   /** "제안 무시": 클러스터만 지우고 카드는 그대로 둔다 */
   async dismissCluster(boardId: string, userId: string, clusterId: string): Promise<{ seq: number; clusters: BoardCluster[] }> {
     return this.tx(async (client) => {
@@ -628,7 +640,7 @@ export class BoardService {
   }
 
   /**
-   * "자동 정렬": 클러스터의 카드를 클러스터 카드 옆 격자로 옮긴다 (F-08 처리 로직 6).
+   * "자동 정렬": 클러스터의 카드를 클러스터 카드 둘레로 모은다 (배치 계산은 arrangeLayout.ts) (F-08 처리 로직 6).
    * 옮기기 전 좌표를 prev_position에 저장한다. 이미 정렬된 상태라 저장된 좌표가 있으면 그 원래 좌표를 지킨다
    */
   async arrangeCluster(boardId: string, userId: string, clusterId: string): Promise<BoardItem[]> {
@@ -660,7 +672,7 @@ export class BoardService {
         ...all.filter((r) => !r.moving).map((r) => cardBox({ ...toCard(r), x: r.x, y: r.y })),
         ...others.map(clusterBox),
       ];
-      const positions = arrangeLayout(cluster, rows.map(toCard), obstacles);
+      const positions = arrangeLayout(cluster, rows.map((r) => ({ ...toCard(r), x: r.x, y: r.y })), obstacles);
       const items: BoardItem[] = [];
       for (const [index, row] of rows.entries()) {
         const to = positions[index]!;

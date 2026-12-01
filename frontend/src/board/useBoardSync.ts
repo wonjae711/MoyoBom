@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { io, type Socket } from 'socket.io-client'
-import { confirmLink, dismissCluster, getBoard, moveCluster, runClusters } from './api'
+import { confirmLink, dismissCluster, getBoard, moveCluster, placeCluster, runClusters } from './api'
 import { refreshSession } from '../api/client'
 import { watchSessionExpiry } from '../auth/socketSession'
 import type { FeedArticle } from '../feed/types'
@@ -498,6 +498,23 @@ export function useBoardSync(boardId: string, options: { onError?: (message: str
     [boardId, fail],
   )
 
+  /** AI 이슈 카드 옮기기: 화면에서 먼저 옮기고 서버 결과(순번 규칙)로 확정, 실패하면 서버 상태로 되돌린다 */
+  const placeClusterCard = useCallback(
+    async (clusterId: string, x: number, y: number) => {
+      setClusters((prev) => ({ ...prev, list: prev.list.map((c) => (c.id === clusterId ? { ...c, x, y } : c)) }))
+      try {
+        const result = await placeCluster(boardId, clusterId, x, y)
+        setClusters((prev) => (result.seq >= prev.seq ? { seq: result.seq, list: result.clusters } : prev))
+      } catch {
+        fail('AI 이슈 카드를 옮기지 못했습니다')
+        getBoard(boardId)
+          .then((s) => setClusters((prev) => (s.board.seq >= prev.seq ? { seq: s.board.seq, list: s.clusters } : prev)))
+          .catch(() => {})
+      }
+    },
+    [boardId, fail],
+  )
+
   /** "자동 정렬" / "원래대로" — 옮겨진 카드를 서버 결과로 반영 */
   const arrange = useCallback(
     async (clusterId: string, action: 'arrange' | 'restore') => {
@@ -578,6 +595,7 @@ export function useBoardSync(boardId: string, options: { onError?: (message: str
     deleteConnection,
     analyze,
     dismiss,
+    placeClusterCard,
     arrange,
     reconnect,
   }

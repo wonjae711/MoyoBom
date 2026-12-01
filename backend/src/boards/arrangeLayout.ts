@@ -17,12 +17,13 @@ export interface Box {
 
 const CARD_WIDTH = { article: 280, memo: 240, photo: 240 } as const;
 const CLUSTER_WIDTH = 280;
-const CLUSTER_HEIGHT = 170;
+/** 요약 4줄 + 버튼 기준 (화면 실측 약 210) */
+const CLUSTER_HEIGHT = 220;
 /** 기사 사진 높이 148 (화면 .card__image) */
 const IMAGE_HEIGHT = 148;
 const GAP = 48;
-const STEP = 60;
-const MAX_TRIES = 200;
+/** 둘레 칸을 찾는 범위 (클러스터 카드에서 몇 칸까지) */
+const MAX_RING = 8;
 
 export function cardSize(card: LayoutCard): { w: number; h: number } {
   const base = card.type === 'article' ? 170 + (card.hasImage ? IMAGE_HEIGHT : 0) : card.type === 'memo' ? 150 : 300;
@@ -41,37 +42,65 @@ export function clusterBox(cluster: { x: number; y: number }): Box {
 const overlaps = (a: Box, b: Box) => a.x0 < b.x1 + GAP / 2 && b.x0 < a.x1 + GAP / 2 && a.y0 < b.y1 + GAP / 2 && b.y0 < a.y1 + GAP / 2;
 
 /**
- * 클러스터 카드 오른쪽에 카드 크기만큼 간격을 둔 격자로 놓는다.
- * 열 수는 카드 수에 따라 2~4열, 행 높이는 그 행에서 가장 큰 카드 기준.
- * 다른 카드·클러스터 카드(obstacles)와 겹치면 겹치지 않을 때까지 격자를 아래로 내린다
+ * 클러스터 카드를 가운데 두고 그 둘레 칸에 카드를 모은다 (2026-12-01 사용자 요청 — 이슈 카드 주위로 모이게).
+ * - 칸 크기는 가장 큰 카드(또는 클러스터 카드) + 간격이라 카드끼리 겹치지 않는다
+ * - 가까운 칸부터 쓰고, 다른 카드·클러스터 카드(obstacles)와 겹치는 칸은 건너뛴다
+ * - 카드가 원래 클러스터 카드의 어느 쪽에 있었는지(각도) 순서를 지켜 칸에 넣는다 — 원래 가까이 있던 카드는 정렬 뒤에도 가까이
  */
-export function arrangeLayout(cluster: { x: number; y: number }, cards: LayoutCard[], obstacles: Box[] = []): { x: number; y: number }[] {
+export function arrangeLayout(
+  cluster: { x: number; y: number },
+  cards: (LayoutCard & { x: number; y: number })[],
+  obstacles: Box[] = [],
+): { x: number; y: number }[] {
   if (cards.length === 0) return [];
   const sizes = cards.map(cardSize);
-  const cols = cards.length <= 4 ? 2 : cards.length <= 9 ? 3 : 4;
-  const colWidth = Math.max(...sizes.map((s) => s.w));
-  const rowHeights: number[] = [];
-  sizes.forEach((s, i) => {
-    const row = Math.floor(i / cols);
-    rowHeights[row] = Math.max(rowHeights[row] ?? 0, s.h);
-  });
-  const rowTops = rowHeights.map((_, r) => rowHeights.slice(0, r).reduce((sum, h) => sum + h + GAP, 0));
-  const left = cluster.x + CLUSTER_WIDTH / 2 + GAP;
-  const width = Math.min(cols, cards.length) * colWidth + (Math.min(cols, cards.length) - 1) * GAP;
-  const height = rowTops[rowTops.length - 1]! + rowHeights[rowHeights.length - 1]!;
+  const cellW = Math.max(CLUSTER_WIDTH, ...sizes.map((s) => s.w)) + GAP;
+  const cellH = Math.max(CLUSTER_HEIGHT, ...sizes.map((s) => s.h)) + GAP;
+  const cx = cluster.x;
+  const cy = cluster.y + CLUSTER_HEIGHT / 2;
+  const half = { w: (cellW - GAP) / 2, h: (cellH - GAP) / 2 };
 
-  let dy = 0;
-  for (let i = 0; i < MAX_TRIES; i++) {
-    const grid = { x0: left, y0: cluster.y + dy, x1: left + width, y1: cluster.y + dy + height };
-    if (!obstacles.some((o) => overlaps(grid, o))) break;
-    dy += STEP;
+  // 둘레 칸 후보: 가까운 순 (같은 거리면 오른쪽부터 시계 방향)
+  const slots: { x: number; y: number; d: number; a: number }[] = [];
+  for (let i = -MAX_RING; i <= MAX_RING; i++)
+    for (let j = -MAX_RING; j <= MAX_RING; j++) {
+      if (i === 0 && j === 0) continue;
+      const x = cx + i * cellW;
+      const y = cy + j * cellH;
+      slots.push({ x, y, d: Math.hypot(i * cellW, j * cellH), a: angle(x - cx, y - cy) });
+    }
+  slots.sort((p, q) => p.d - q.d || p.a - q.a);
+  const free = (p: { x: number; y: number }) =>
+    !obstacles.some((o) => overlaps({ x0: p.x - half.w, y0: p.y - half.h, x1: p.x + half.w, y1: p.y + half.h }, o));
+  const chosen = slots.filter(free).slice(0, cards.length);
+  // 빈 칸이 모자라면(보드가 꽉 찬 경우) 겹치더라도 가까운 칸을 쓴다
+  for (const slot of slots) {
+    if (chosen.length >= cards.length) break;
+    if (!chosen.includes(slot)) chosen.push(slot);
   }
-  return sizes.map((_, i) => {
-    const row = Math.floor(i / cols);
-    const col = i % cols;
-    return {
-      x: Math.round(left + col * (colWidth + GAP) + colWidth / 2),
-      y: Math.round(cluster.y + dy + rowTops[row]! + rowHeights[row]! / 2),
-    };
+
+  // 원래 방향과 가장 가까운 칸부터 짝짓는다 (각도 차이가 작은 짝을 먼저 — 0°/360° 경계도 이어서 계산)
+  const pairs: { i: number; k: number; cost: number }[] = [];
+  cards.forEach((c, i) => {
+    const a = angle(c.x - cx, c.y - cy);
+    chosen.forEach((slot, k) => {
+      const diff = Math.abs(a - slot.a);
+      pairs.push({ i, k, cost: Math.min(diff, 2 * Math.PI - diff) });
+    });
   });
+  pairs.sort((p, q) => p.cost - q.cost || p.k - q.k || p.i - q.i);
+  const out: { x: number; y: number }[] = new Array(cards.length);
+  const usedSlot = new Set<number>();
+  for (const { i, k } of pairs) {
+    if (out[i] || usedSlot.has(k)) continue;
+    usedSlot.add(k);
+    out[i] = { x: Math.round(chosen[k]!.x), y: Math.round(chosen[k]!.y) };
+  }
+  return out;
+}
+
+/** 오른쪽 0에서 시계 방향 0~2π (화면은 y가 아래로 커짐) */
+function angle(dx: number, dy: number): number {
+  const a = Math.atan2(dy, dx);
+  return a < 0 ? a + 2 * Math.PI : a;
 }

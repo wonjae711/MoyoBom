@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type PointerEvent } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type PointerEvent } from 'react'
 import type { FeedArticle } from '../feed/types'
 import { Icon, Spinner } from '../ui/Icon'
 import {
@@ -84,6 +84,8 @@ interface Props {
   /** AI 이슈 클러스터 카드 (F-08, A4) */
   clusters: BoardCluster[]
   onClusterAction: (clusterId: string, action: ClusterAction) => void
+  /** AI 이슈 카드를 끌어 놓은 자리 (클러스터 카드 좌표: 가로 가운데·위쪽 끝) */
+  onClusterMove: (clusterId: string, x: number, y: number) => void
   /** 카드 간 연결선 (F-10, A1) */
   connections: BoardConnection[]
   selectedConnectionId: string | null
@@ -116,6 +118,8 @@ type Gesture =
   | { kind: 'card'; clicked: string; origins: Origins; sx: number; sy: number; moved: boolean; blocked: string | null }
   /** Shift + 빈 곳 드래그: 범위 선택 (뷰포트 기준 좌표) */
   | { kind: 'marquee'; sx: number; sy: number; moved: boolean }
+  /** AI 이슈 카드 끌기 */
+  | { kind: 'cluster'; id: string; ox: number; oy: number; sx: number; sy: number; moved: boolean }
 
 const SINGLE_LOCKED = '잠긴 카드예요. 카드 메뉴에서 잠금을 풀면 옮기거나 돌리거나 크기를 바꿀 수 있어요.'
 const GROUP_LOCKED = '잠긴 카드가 섞여 있어 함께 옮길 수 없어요. 잠금을 풀거나 선택에서 빼 주세요.'
@@ -135,6 +139,12 @@ export function BoardCanvas(props: Props) {
   const gesture = useRef<Gesture | null>(null)
   /** 끄는 중인 카드들의 시작 위치와 움직인 거리 (보드 좌표) */
   const [drag, setDrag] = useState<{ origins: Origins; dx: number; dy: number } | null>(null)
+  /** 끄는 중인 AI 이슈 카드의 지금 자리 */
+  const [clusterDrag, setClusterDrag] = useState<{ id: string; x: number; y: number } | null>(null)
+  const clusters = useMemo(
+    () => (clusterDrag ? props.clusters.map((c) => (c.id === clusterDrag.id ? { ...c, x: clusterDrag.x, y: clusterDrag.y } : c)) : props.clusters),
+    [props.clusters, clusterDrag],
+  )
   /** 범위 선택 사각형 (뷰포트 좌표) */
   const [marquee, setMarquee] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null)
   const [panning, setPanning] = useState(false)
@@ -203,6 +213,15 @@ export function BoardCanvas(props: Props) {
     startPan(e)
   }
 
+  const onClusterDown = (e: PointerEvent<HTMLDivElement>, cluster: BoardCluster) => {
+    if (e.button !== 0 || isControl(e.target)) return
+    e.stopPropagation()
+    viewportRef.current?.setPointerCapture(e.pointerId)
+    if (tool === 'pan' || connectMode) return startPan(e)
+    if (locked) return
+    gesture.current = { kind: 'cluster', id: cluster.id, ox: cluster.x, oy: cluster.y, sx: e.clientX, sy: e.clientY, moved: false }
+  }
+
   const onCardDown = (e: PointerEvent<HTMLDivElement>, item: ViewItem) => {
     if (e.button !== 0 || isControl(e.target)) return
     e.stopPropagation()
@@ -258,6 +277,7 @@ export function BoardCanvas(props: Props) {
     const first = !g.moved
     g.moved = true
     if (g.kind === 'pan') return onViewChange({ ...view, x: g.ox + dx, y: g.oy + dy })
+    if (g.kind === 'cluster') return setClusterDrag({ id: g.id, x: g.ox + Math.round(dx / view.scale), y: g.oy + Math.round(dy / view.scale) })
     if (g.blocked) {
       if (first) props.onNotice(g.blocked)
       return
@@ -281,6 +301,11 @@ export function BoardCanvas(props: Props) {
         props.onSelect(null)
         props.onSelectConnection(null)
       }
+      return
+    }
+    if (g.kind === 'cluster') {
+      setClusterDrag(null)
+      if (g.moved && clusterDrag && (clusterDrag.x !== g.ox || clusterDrag.y !== g.oy)) props.onClusterMove(g.id, clusterDrag.x, clusterDrag.y)
       return
     }
     if (g.kind === 'marquee') {
@@ -387,7 +412,7 @@ export function BoardCanvas(props: Props) {
     >
       <div className="canvas__world" style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` }}>
         <Lines
-          clusters={props.clusters}
+          clusters={clusters}
           byId={byId}
           heights={props.heights}
           connections={props.connections}
@@ -408,9 +433,15 @@ export function BoardCanvas(props: Props) {
             />
           </ErrorBoundary>
         ))}
-        {props.clusters.map((cluster) => (
+        {clusters.map((cluster) => (
           <ErrorBoundary key={cluster.id} resetKey={cluster} fallback={() => null}>
-            <ClusterCard cluster={cluster} items={positioned} props={props} />
+            <ClusterCard
+              cluster={cluster}
+              items={positioned}
+              props={props}
+              dragging={clusterDrag?.id === cluster.id}
+              onDown={(e) => onClusterDown(e, cluster)}
+            />
           </ErrorBoundary>
         ))}
         <LinksOver
@@ -848,7 +879,19 @@ function PhotoImage({ src, alt }: { src: string | null; alt: string }) {
 }
 
 /** AI 이슈 클러스터 카드 (F-08, A4): 이슈 이름·요약·묶인 기사 수, 자동 정렬/원래대로, 제안 무시 */
-function ClusterCard({ cluster, items, props }: { cluster: BoardCluster; items: ViewItem[]; props: Props }) {
+function ClusterCard({
+  cluster,
+  items,
+  props,
+  dragging,
+  onDown,
+}: {
+  cluster: BoardCluster
+  items: ViewItem[]
+  props: Props
+  dragging: boolean
+  onDown: (e: PointerEvent<HTMLDivElement>) => void
+}) {
   const ref = useMeasure(`cluster-${cluster.id}`, props.onHeight)
   const members = items.filter((i) => cluster.itemIds.includes(i.id))
   const arranged = members.some((i) => i.arranged)
@@ -856,8 +899,9 @@ function ClusterCard({ cluster, items, props }: { cluster: BoardCluster; items: 
     <div
       ref={ref}
       data-cluster={cluster.id}
-      className="cluster-card"
+      className={`cluster-card${props.locked ? '' : ' cluster-card--movable'}${dragging ? ' cluster-card--dragging' : ''}`}
       style={{ left: cluster.x - CLUSTER_WIDTH / 2, top: cluster.y, width: CLUSTER_WIDTH }}
+      onPointerDown={onDown}
     >
       <span className="pin" aria-hidden="true" />
       <div className="cluster-card__label">

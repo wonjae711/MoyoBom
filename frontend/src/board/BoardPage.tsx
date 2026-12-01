@@ -696,6 +696,7 @@ export function BoardPage() {
               highlight={highlight}
               clusters={board.clusters}
               onClusterAction={(id, action) => void onClusterAction(id, action)}
+              onClusterMove={(id, x, y) => void board.placeClusterCard(id, x, y)}
               connections={board.connections}
               selectedConnectionId={selectedConnectionId}
               onSelectConnection={(id) => {

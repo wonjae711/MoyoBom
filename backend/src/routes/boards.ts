@@ -34,6 +34,7 @@ export interface BoardRouteDeps {
 
 const coord = z.number().finite().min(-1_000_000).max(1_000_000);
 const askSchema = z.object({ question: z.string().trim().min(2, '질문을 2자 이상 입력해 주세요').max(300, '질문은 300자 이내로 입력해 주세요') });
+const clusterPlaceSchema = z.object({ x: coord, y: coord });
 const linkSchema = z.object({ url: z.string().trim().min(1).max(2000), x: coord.default(0), y: coord.default(0) });
 
 const photoUploadSchema = z.object({ contentType: z.string().max(100), size: z.number().int().positive() });
@@ -295,6 +296,19 @@ export function createBoardsRouter({ boards, notifier, links, clusters, qa, phot
       const result = await boards.dismissCluster(req.params.boardId, res.locals.userId!, req.params.clusterId);
       notifier.clustersChanged(req.params.boardId, result.seq, result.clusters);
       res.status(204).end();
+    } catch (error) {
+      sendError(res, error);
+    }
+  });
+
+  /** AI 이슈 카드 옮기기 — 새 클러스터 목록을 돌려주고 접속 중인 모두에게 알린다 */
+  router.patch('/:boardId/clusters/:clusterId', async (req, res) => {
+    const parsed = clusterPlaceSchema.safeParse(req.body);
+    if (!parsed.success) return void res.status(400).json({ error: '좌표가 올바르지 않습니다', code: 'invalid' });
+    try {
+      const result = await boards.placeCluster(req.params.boardId, res.locals.userId!, req.params.clusterId, parsed.data.x, parsed.data.y);
+      notifier.clustersChanged(req.params.boardId, result.seq, result.clusters);
+      res.json(result);
     } catch (error) {
       sendError(res, error);
     }

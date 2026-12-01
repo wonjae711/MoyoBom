@@ -246,6 +246,30 @@ describe.skipIf(!testDatabaseUrl)('[F-08] AI 이슈 클러스터링 (DB)', () =>
     expect(items.get(b)).toMatchObject({ x: 777, y: 888, arranged: false }); // 사람의 배치가 우선
   });
 
+  it('AI 이슈 카드를 옮기면 좌표를 저장해 모두에게 알리고, 다음 자동 정렬은 새 자리 둘레로 모은다', async () => {
+    await card('반도체 A', 10, 20);
+    await card('반도체 B', 500, 600);
+    const { body } = await run();
+    const clusterId = body.clusters[0].id as string;
+    const url = `/api/boards/${boardId}/clusters/${clusterId}`;
+
+    const moved = await request(app).patch(url).set('Cookie', editor.cookie).send({ x: 5000, y: -3000 });
+    expect(moved.status).toBe(200);
+    expect(moved.body.clusters[0]).toMatchObject({ id: clusterId, x: 5000, y: -3000 });
+    expect(moved.body.seq).toBeGreaterThan(body.seq);
+    expect(calls.some(([name]) => name === 'clustersChanged')).toBe(true);
+
+    const arranged = await request(app).post(`${url}/arrange`).set('Cookie', editor.cookie);
+    for (const item of arranged.body.items as { x: number; y: number }[]) {
+      expect(Math.abs(item.x - 5000)).toBeLessThan(500);
+      expect(Math.abs(item.y - (-3000 + 110))).toBeLessThan(500);
+    }
+
+    expect((await request(app).patch(url).set('Cookie', editor.cookie).send({ x: 'a', y: 0 })).status).toBe(400);
+    expect((await request(app).patch(url).set('Cookie', outsider.cookie).send({ x: 0, y: 0 })).status).toBe(404);
+    expect((await request(app).patch(`/api/boards/${boardId}/clusters/999999`).set('Cookie', editor.cookie).send({ x: 0, y: 0 })).status).toBe(404);
+  });
+
   it('"제안 무시"는 클러스터만 지우고 카드는 그대로 둔다', async () => {
     await card('반도체 A');
     await card('반도체 B');

@@ -101,6 +101,11 @@ export function dismissCluster(boardId: string, clusterId: string): Promise<void
   return apiFetch(`/api/boards/${boardId}/clusters/${clusterId}`, { method: 'DELETE' })
 }
 
+/** AI 이슈 카드 옮기기: 바뀐 클러스터 목록과 순번을 돌려준다 */
+export function placeCluster(boardId: string, clusterId: string, x: number, y: number): Promise<{ seq: number; clusters: BoardCluster[] }> {
+  return apiFetch(`/api/boards/${boardId}/clusters/${clusterId}`, { method: 'PATCH', body: JSON.stringify({ x, y }) })
+}
+
 /** "자동 정렬" / "원래대로": 옮겨진 카드들을 돌려준다 */
 export function moveCluster(boardId: string, clusterId: string, action: 'arrange' | 'restore'): Promise<BoardItem[]> {
   return apiFetch<{ items: BoardItem[] }>(`/api/boards/${boardId}/clusters/${clusterId}/${action}`, { method: 'POST' }).then(
