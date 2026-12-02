@@ -390,7 +390,7 @@ export class BoardService {
       [boardId],
     );
     const x = rows[0]?.x ?? 0;
-    const y = rows[0]?.y === null || rows[0]?.y === undefined ? 0 : rows[0].y + 260;
+    const y = rows[0]?.y === null || rows[0]?.y === undefined ? 0 : rows[0].y + 360; // 사진 있는 기사 카드 높이(약 320) + 간격 — 겹치지 않게 (2026-12-01)
     return this.addItem(boardId, userId, { type: 'article', articleId, x, y });
   }
 

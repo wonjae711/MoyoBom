@@ -217,7 +217,7 @@ describe.skipIf(!testDatabaseUrl)('[F-03] 링크로 기사 카드 추가 (DB)', 
     const articleId = await createArticle(pool, '수집된 기사');
     const res = await request(app).post(`/api/boards/${boardId}/articles`).set('Cookie', owner.cookie).send({ articleId });
     expect(res.status).toBe(201);
-    expect(res.body.item).toMatchObject({ x: -40, y: 560 });
+    expect(res.body.item).toMatchObject({ x: -40, y: 660 });
     expect(calls.some(([name]) => name === 'cardAdded')).toBe(true);
     expect((await request(app).post(`/api/boards/${boardId}/articles`).set('Cookie', outsider.cookie).send({ articleId })).status).toBe(404);
   });

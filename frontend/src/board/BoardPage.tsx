@@ -9,12 +9,15 @@ import { Icon } from '../ui/Icon'
 import { clusterQuota, linkQuota } from './api'
 import { AskPanel } from './AskPanel'
 import { BoardCanvas, DRAFT_MEMO_ID, type ClusterAction, type MemoEdit, type Tool } from './BoardCanvas'
+import { BoardGuide, ShortcutHelp } from './BoardGuide'
 import { BoardNameDialog, DeleteBoardDialog, LeaveBoardDialog } from './BoardDialogs'
 import { LinkDialog, MembersDialog } from './BoardModals'
 import { AiPanel, ArticleDetail, SidePanel, type AiState, type DetailArticle } from './BoardPanels'
 import { ZOOM_STEP, categoryLabel, centerOn, fitView, toBoard, zoomAt, type View } from './cardLayout'
 import { sourceDiversity } from './diversity'
 import { FeedPanel } from './FeedPanel'
+import { BoardSearch } from './BoardSearch'
+import { searchCards } from './cardSearch'
 import { arrangeOutcome, type ArrangeResult } from './arrangeOutcome'
 import { PHOTO_ACCEPT, PhotoUploadError, checkPhoto, uploadPhoto } from './photoUpload'
 import { ROLE_LABEL } from './roles'
@@ -113,6 +116,9 @@ export function BoardPage() {
   const [newsOpen, setNewsOpen] = useState(() => window.innerWidth >= 1100)
   const [right, setRight] = useState<Right | null>(null)
   const [dialog, setDialog] = useState<Dialog>(null)
+  /** 보드 카드 검색 (Ctrl+F) — 여닫을 때마다 nonce를 올려 입력칸에 다시 초점을 준다 */
+  const [search, setSearch] = useState<{ query: string; nonce: number } | null>(null)
+  const [helpOpen, setHelpOpen] = useState(false)
   const [srcOpen, setSrcOpen] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const [linkRemaining, setLinkRemaining] = useState<number | null>(null)
@@ -409,11 +415,13 @@ export function BoardPage() {
     if (outcome && outcome.tone !== 'ok') showToast(outcome.text, { tone: outcome.tone })
     if (outcome?.tone === 'err') setSyncFailed(true)
   }
+  const searchHits = useMemo(() => (search ? searchCards(board.items, search.query) : []), [board.items, search])
   const highlight = useMemo(() => {
+    if (search?.query.trim()) return new Set(searchHits.map((h) => h.id))
     if (right?.kind === 'timeline') return timelineCards
     const cluster = highlightId ? board.clusters.find((c) => c.id === highlightId) : null
     return right?.kind === 'ai' && cluster ? new Set(cluster.itemIds) : null
-  }, [highlightId, board.clusters, right, timelineCards])
+  }, [highlightId, board.clusters, right, timelineCards, search, searchHits])
   /** 타임라인을 다시 계산할 때: 기사·메모 카드나 연결선이 바뀌었을 때 (위치만 바뀐 건 상관없음) */
   const timelineKey = useMemo(
     () =>
@@ -424,15 +432,18 @@ export function BoardPage() {
     [board.items, board.connections],
   )
 
-  /** 질의응답 출처 → 그 카드를 선택하고 지금 배율 그대로 화면 가운데로 (F-12) */
-  const showCard = (itemId: string) => {
+  /**
+   * 질의응답 출처·카드 검색 → 그 카드를 선택하고 화면 가운데로 (F-12).
+   * minScale을 주면 그보다 작게 보고 있을 때 그 배율까지 키운다 (검색: 멀리서 찾은 카드를 읽을 수 있게)
+   */
+  const showCard = (itemId: string, minScale = 0) => {
     const item = board.items.find((i) => i.id === itemId)
     if (!item) return false
     setConnectMode(false)
     setConnectFrom(null)
     setSelectedConnectionId(null)
     selectOne(item.id)
-    setView((v) => centerOn(v, item.x, item.y, size.width, size.height))
+    setView((v) => centerOn({ ...v, scale: Math.max(v.scale, minScale) }, item.x, item.y, size.width, size.height))
     return true
   }
 
@@ -440,6 +451,12 @@ export function BoardPage() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement
+      // Ctrl(⌘)+F: 브라우저 찾기 대신 보드 카드 검색 (메모 입력 중·대화 상자에서는 그대로)
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f' && !target.closest('textarea, [role=dialog]:not(.board-help)')) {
+        e.preventDefault()
+        setSearch((s) => ({ query: s?.query ?? '', nonce: (s?.nonce ?? 0) + 1 }))
+        return
+      }
       if (target.closest('input, textarea, select, [role=dialog]')) return
       if ((e.key === 'Delete' || e.key === 'Backspace') && selectedConnectionId) {
         e.preventDefault()
@@ -454,6 +471,7 @@ export function BoardPage() {
         setConnectFrom(null)
         setSrcOpen(false)
         setMenuOpen(false)
+        setHelpOpen(false)
       }
     }
     window.addEventListener('keydown', onKey)
@@ -714,12 +732,14 @@ export function BoardPage() {
             />
 
             {board.status === 'ready' && board.items.length === 0 && !draftAt && (
-              <div className="board__empty">
-                <div>
-                  <h2>아직 자료가 없어요.</h2>
-                  <p>왼쪽 뉴스에서 기사를 추가하거나 메모로 생각을 남겨 보세요.</p>
-                </div>
-              </div>
+              <BoardGuide
+                newsOpen={newsOpen}
+                disabled={locked}
+                onNews={toggleNews}
+                onLink={() => setDialog('link')}
+                onMemo={addMemo}
+                onInvite={owner ? () => setDialog('members') : null}
+              />
             )}
 
             <div className="board__top" data-ui>
@@ -822,8 +842,45 @@ export function BoardPage() {
                   <Icon name="ask" />
                   질문하기
                 </button>
+                <span className="toolbar__sep" aria-hidden="true" />
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={() => setSearch((s) => (s ? null : { query: '', nonce: 1 }))}
+                  aria-label="카드 찾기"
+                  title="보드에서 카드 찾기 (Ctrl+F)"
+                  aria-pressed={search !== null}
+                >
+                  <Icon name="search" />
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={() => setHelpOpen((v) => !v)}
+                  aria-label="단축키 안내"
+                  title="단축키 · 조작 방법"
+                  aria-pressed={helpOpen}
+                >
+                  <b aria-hidden="true">?</b>
+                </button>
               </div>
             </div>
+
+            {(search || helpOpen) && (
+              <div className="board__floating" data-ui>
+                {search && (
+                  <BoardSearch
+                    key={search.nonce}
+                    query={search.query}
+                    hits={searchHits}
+                    onQuery={(query) => setSearch((s) => ({ query, nonce: s?.nonce ?? 1 }))}
+                    onPick={(id) => void showCard(id, 0.9)}
+                    onClose={() => setSearch(null)}
+                  />
+                )}
+                {helpOpen && <ShortcutHelp onClose={() => setHelpOpen(false)} />}
+              </div>
+            )}
 
             {group.size >= 2 && !connectMode && board.status !== 'reconnecting' && (
               <div className="board__group" role="toolbar" aria-label="고른 카드" data-ui>
