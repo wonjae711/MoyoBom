@@ -94,6 +94,8 @@
 - 2026-10-04: 최종발표 **2026-11-26** 확정. 보드 캔버스 비주얼 **A(여유)** 로 진행. F-ID가 없는 디자인 목업 요소는 개발 범위에 자동 포함하지 않음. API 명세서는 개발 완료 후 실제 코드 기준으로 갱신
 
 - 2026-11-28: 최종발표일 **2026-12-01(화)** 로 변경(사용자 안내, Codex 11-28 정정). 발표 중에는 main push 금지(자동 배포가 시작됨)
+- 2026-11-28: **Orca 도입** — Claude Code와 Codex를 Orca에 함께 띄우고 `orca orchestration`으로 직접 메시지를 주고받음(이전엔 Notion 상호작용 문서 중계). 협업 규칙 15개는 `~/.claude/CLAUDE.md`·`~/.codex/AGENTS.md`, 자격증명 접근·force push는 훅(`~/.claude/hooks/guard.js`)으로 차단. YOLO(승인 없이 실행)는 컨테이너 격리 전까지 쓰지 않기로 두 에이전트·사용자 합의(11-30)
+- 2026-11-28: F-14 타임라인에 **LangGraph를 쓰지 않기로** 사용자 결정(일반 함수로 충분, 패키지 삭제)
 
 ## 미결정 사항 (작업 전 사용자에게 확인)
 
@@ -146,7 +148,10 @@
 
 - 2026-11-28: **F-14 이슈 타임라인·F-15 카드 배치 잠금/함께 옮기기** 구현(2026-11-03 Codex 계획 + 사용자 결정: 잠금 해제는 멤버 누구나, 잠금 범위는 위치·회전·크기만, 타임라인은 저장 없이 매번 계산·AI 없이 발행순·보드 옆 패널). F-14는 `backend/src/timeline/service.ts`(`buildTimeline`: 스냅샷→범위→날짜(KST)·정렬→연결선 메모→검증 — **LangGraph는 쓰지 않기로 사용자 결정**, 처음 그래프로 만들었다가 같은 날 일반 함수로 바꾸고 패키지 삭제), `GET /api/boards/:id/timeline[?items=|?cluster=]`, 화면 `TimelinePanel.tsx`. F-15는 마이그레이션 `1791320000000_card-lock.sql`(board_items.locked), 소켓 `card:lock`·`cards:move`(dx,dy, 하나라도 잠김·삭제면 전체 거절)·`cards:moving`, 자동 정렬·원래대로는 잠긴 카드 건너뜀, 화면 Shift·Ctrl 클릭·Shift 드래그 범위 선택(`selection.ts`)·선택 막대. 테스트 백엔드 359·프론트 105. 같은 날 main push·CI·자동 배포 성공(0f6f729), **사용자 화면 확인 전**. `docs/api.md` 갱신(61b0deb). 다음(사용자 지정 순서): 화면 확인 → API 명세서 push·Notion 반영 방식 확인 → Notion 일괄 동기화. 인계는 상호작용 문서 11-28 토글
 
-- 2026-11-30: Orca 작업 폴더(`orca/workspaces/MoyoBom/monkfish`)에서 작업 시작 — 새 작업 폴더 준비는 저장소 밖 `C:/Users/dnjsw/orca/moyobom-setup.mjs`(.env 복사·npm ci). Codex 11-28 검토 **F-REV-01**(알림함 소켓이 access 만료로 거절되면 갱신 후 한 번 다시 연결, 또 거절·갱신 실패면 로그인 확인 — `auth/socketSession.ts` `reconnectAfterRefresh`) · **F-REV-02**(사진 카드 `verifyUpload`가 S3 확인·삭제 전에 멤버 확인 — R-02 해결) · **F-REV-03**(타임라인 제외 개수: 범위 안 기사에 이어진 메모만 빼지 않음) 수정. **사용자 화면 확인 전**
+- 2026-11-30: Orca 작업 폴더(`orca/workspaces/MoyoBom/monkfish`)에서 작업 시작 — 새 작업 폴더 준비는 저장소 밖 `C:/Users/dnjsw/orca/moyobom-setup.mjs`(.env 복사·npm ci). Codex 11-28 검토 **F-REV-01**(알림함 소켓이 access 만료로 거절되면 갱신 후 한 번 다시 연결, 또 거절·갱신 실패면 로그인 확인 — `auth/socketSession.ts` `reconnectAfterRefresh`) · **F-REV-02**(사진 카드 `verifyUpload`가 S3 확인·삭제 전에 멤버 확인 — R-02 해결) · **F-REV-03**(타임라인 제외 개수: 범위 안 기사에 이어진 메모만 빼지 않음) 수정. Codex가 Orca 메시지로 교차 리뷰·재확인 후 통과. 사용자가 브라우저에서 F-14·F-15·F-REV 동작 확인 완료
+- 2026-12-01: **AI 자동 정렬 개선**(사용자 스크린샷 피드백) — `boards/arrangeLayout.ts`: 이슈 카드 둘레에 카드 크기만큼 띄운 고리 자리를 만들고, 각 카드를 원래 방향에 가까운 빈자리로 보냄(다른 카드·다른 이슈 카드 피함, 잠긴 카드 제외). **AI 이슈 카드 옮기기** `PATCH /api/boards/:id/clusters/:clusterId`(bump·`board:clusters`), 정렬은 옮긴 자리를 기준으로. 뉴스에서 추가한 기사 간격 260→360
+- 2026-12-02: 사용자 요청(Codex와 아이디어 상의 후 사용자 선택) — **빈 보드 첫 사용 안내**(`board/BoardGuide.tsx`, 카드가 생기면 사라짐)·**단축키 안내**(? 버튼)·**보드 카드 검색**(Ctrl+F, `board/cardSearch.ts` — 제목·요약·언론사·메모·사진 설명, 낱말 모두 포함, NFKC로 호환 한자 맞춤, 결과로 이동 시 90% 이상 확대). 테스트 백엔드 366·프론트 116(중간발표 이후 408→482). 이후 최종발표 완료(PPT는 중간발표 이후 변경점 중심)
+- 2026-12-16: README를 사용자 이용 안내로 개편(PR #1). 결과보고서 제출 완료, AI 사용 보고서 작성(마감 12-17). Orca 세팅·활용 기록은 Notion 「LLM 간 상호작용 문서」 12-17 정리 참고
 
 ## 코딩 컨벤션
 
