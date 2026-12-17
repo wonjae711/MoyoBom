@@ -125,7 +125,8 @@
 | GET | `/api/boards/:boardId/clusters/quota` | O | — | → `200 {remaining}` |
 | POST | `/api/boards/:boardId/clusters` | O | 멤버 | 이슈 묶기 → `201 {seq, clusters, analyzed, excluded, remaining}`, 소켓 `board:clusters`. 기존 클러스터는 교체. 분석 중이면 `409 busy`, 임베딩 실패 `502 ai_failed`, 한도 `429`(계정 10·IP 30·전체 200) |
 | DELETE | `/api/boards/:boardId/clusters/:clusterId` | O | 멤버 | 제안 무시 → `204`, 소켓 `board:clusters` |
-| POST | `/api/boards/:boardId/clusters/:clusterId/arrange` | O | 멤버 | 자동 정렬 → `200 {items}`(옮겨진 카드), 소켓 `card:moved` |
+| PATCH | `/api/boards/:boardId/clusters/:clusterId` | O | 멤버 | AI 이슈 카드 옮기기(2026-12-01) `{x, y}` → `200 {seq, clusters}`, 소켓 `board:clusters`. 좌표가 틀리면 `400 invalid`, 없는 클러스터·멤버 아님 `404` |
+| POST | `/api/boards/:boardId/clusters/:clusterId/arrange` | O | 멤버 | 자동 정렬(이슈 카드 둘레로 겹치지 않게, 잠긴 카드 제외 — 2026-12-01) → `200 {items}`(옮겨진 카드), 소켓 `card:moved` |
 | POST | `/api/boards/:boardId/clusters/:clusterId/restore` | O | 멤버 | 원래대로(정렬 뒤 아무도 안 옮긴 카드만) → `200 {items}`, 소켓 `card:moved` |
 | GET | `/api/boards/:boardId/ask/quota` | O | — | → `200 {remaining}` |
 | POST | `/api/boards/:boardId/ask` | O | 멤버 | 보드 질문 `{question}`(2~300자) → `200 {found, answer, sources: [{n, itemId, articleId, title, source, originalLink, similarity}], citations: number[], remaining}`. 답변은 묻는 사람에게만, 저장 안 함. 관련 기사가 없으면 `found: false`(AI 호출·차감 없음). AI 실패 `502 ai_failed`, 한도 `429`(계정 30·IP 60·전체 300) |
@@ -206,7 +207,7 @@ AI 자동 정렬·원래대로(6장)는 잠긴 카드를 옮기지 않는다.
 | `session:expired` | (없음) | 내 로그인 세션이 끝남(로그아웃은 바로, 3시간 미사용은 1분마다 확인). 곧바로 서버가 연결을 끊음 → 화면은 갱신으로 되살리지 않고 `/api/auth/me`만 확인(다른 탭에서 새로 로그인했으면 다시 연결) |
 | `connection:added` | `{boardId, connection, by}` | 연결선 추가 |
 | `connection:deleted` | `{boardId, connectionId, version, by}` | 연결선 삭제 |
-| `board:clusters` | `{boardId, seq, clusters}` | 분석·제안 무시. `seq`가 지금보다 큰 목록만 반영 |
+| `board:clusters` | `{boardId, seq, clusters}` | 분석·제안 무시·이슈 카드 옮기기. `seq`가 지금보다 큰 목록만 반영 |
 | `board:renamed` | `{boardId, title}` | 이름 변경 |
 | `board:members-changed` | `{boardId}` | 참여·내보내기·나가기 → 화면이 스냅샷을 다시 받아 멤버 갱신 |
 | `board:removed` | `{boardId}` | 내가 내보내짐(room에서 빠짐) |
